@@ -1,0 +1,15 @@
+bin/
+obj/
+!driver/Monocle.Driver/dist/monocle/bin/
+!driver/Monocle.Driver/dist/monocle/bin/**
+.vs/
+.idea/
+*.user
+*.suo
+*.log
+*.nupkg
+*.snupkg
+TestResults/
+artifacts/
+.DS_Store
+Thumbs.db

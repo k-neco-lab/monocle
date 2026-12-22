@@ -1,0 +1,10 @@
+{
+	"driver_monocle": {
+		"enable": true,
+		"loadPriority": 1000,
+		"renderWidth": 1920,
+		"renderHeight": 1080,
+		"horizontalFovDeg": 100.0,
+		"refreshRate": 144.0
+	}
+}

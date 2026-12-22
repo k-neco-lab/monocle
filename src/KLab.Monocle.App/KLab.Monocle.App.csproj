@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <IsPackable>false</IsPackable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <AssemblyName>Monocle</AssemblyName>
+    <RootNamespace>KLab.Monocle.App</RootNamespace>
+    <ApplicationIcon>Assets\monocle.ico</ApplicationIcon>
+    <DebugType>embedded</DebugType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <PublishSingleFile Condition="'$(RuntimeIdentifier)' != ''">true</PublishSingleFile>
+    <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
+    <Description>Standalone SteamVR virtual HMD and dual Oculus Touch desktop simulator with SDL3, uncapped DXGI viewport, headless automation host, and JSON-RPC CLI.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SDL3-CS" Version="3.4.20" />
+    <PackageReference Include="SDL3-CS.Windows" Version="3.4.20" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <PackageReference Include="Vortice.Direct2D1" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\KLab.Monocle.Core\KLab.Monocle.Core.csproj" />
+    <ProjectReference Include="..\KLab.Monocle.Testing\KLab.Monocle.Testing.csproj" />
+    <ProjectReference Include="..\..\vendor\openvr\OpenVRBindings.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\monocle.png">
+      <LogicalName>KLab.Monocle.App.Assets.monocle.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Assets\oculus_touch_left.png">
+      <LogicalName>KLab.Monocle.App.Assets.oculus_touch_left.png</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Assets\oculus_touch_right.png">
+      <LogicalName>KLab.Monocle.App.Assets.oculus_touch_right.png</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\vendor\openvr\openvr_api.dll">
+      <Link>openvr_api.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <Content Include="..\..\driver\Monocle.Driver\dist\monocle\**\*"
+             Condition="Exists('..\..\driver\Monocle.Driver\dist\monocle\driver.vrdrivermanifest')">
+      <Link>driver\monocle\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+</Project>

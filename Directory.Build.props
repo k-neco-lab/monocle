@@ -1,0 +1,23 @@
+<Project>
+  <PropertyGroup>
+    <Version>0.10.0</Version>
+    <Authors>K-Lab</Authors>
+    <Company>K-Lab</Company>
+    <Product>Monocle</Product>
+    <Copyright>Copyright (c) 2026 K-Lab</Copyright>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/k-neco-lab/monocle</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/k-neco-lab/monocle</PackageProjectUrl>
+    <PackageTags>openvr;steamvr;vr;driver;desktop;simulator;dotnet</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="\" Visible="false" />
+    <None Include="$(MSBuildThisFileDirectory)assets\icon.png" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,65 @@
+name: Bug Report
+description: Report a bug in Monocle driver, desktop simulator, or testing SDK
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please fill out the details below so we can reproduce and fix it quickly.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - "KLab.Monocle.App (Desktop Simulator / UI / Input Hooks)"
+        - "driver_monocle.dll (Native SteamVR Driver)"
+        - "KLab.Monocle.Core (Projection / Input State / Frame Pacer / RPC Server)"
+        - "KLab.Monocle.Testing (Headless Sandbox / Test Client)"
+        - "Documentation / Build"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Monocle Version or Commit Hash
+      placeholder: "e.g., v0.9.0 or commit f282b99"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, GPU, SteamVR version, and .NET SDK/Runtime version
+      placeholder: "e.g., Windows 11 24H2 x64, RTX 4070, SteamVR 2.9, .NET 10.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened, and what did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Launch Monocle with `...`
+        2. Start SteamVR / target application
+        3. Press `...` or run `Monocle.exe rpc ...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Trace Output
+      description: Optional crash logs, JSON-RPC responses, or `.mtrace.jsonl` snippet (please redact any personal paths).
+      render: text

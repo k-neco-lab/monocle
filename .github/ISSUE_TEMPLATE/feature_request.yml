@@ -1,0 +1,40 @@
+name: Feature Request
+description: Suggest a new feature or improvement for Monocle
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - "Desktop Controls / Keybindings / HUD"
+        - "Native SteamVR Driver (HMD / Controllers / Skeleton)"
+        - "JSON-RPC 2.0 Automation / .mtrace.jsonl"
+        - "KLab.Monocle.Testing SDK / CI Sandbox"
+        - "Performance / Frame Pacing"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or testing scenario is currently difficult or unsupported?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this feature working.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternative designs you considered.

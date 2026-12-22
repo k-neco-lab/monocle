@@ -1,0 +1,20 @@
+{
+  "jsonid": "input_profile",
+  "controller_type": "rift",
+  "device_class": "TrackedDeviceClass_HMD",
+  "resource_root": "monocle",
+  "legacy_binding": "{monocle}/input/legacy_bindings_monocle_hmd.json",
+  "input_bindingui_mode": "hmd",
+  "should_show_binding_errors": false,
+  "input_source": {
+    "/proximity": {
+      "type": "button",
+      "click": true,
+      "binding_image_point": [ 60, 60 ]
+    },
+    "/pose/raw": {
+      "type": "pose",
+      "binding_image_point": [ 63, 148 ]
+    }
+  }
+}
