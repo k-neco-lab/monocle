@@ -1,4 +1,5 @@
 using System.Globalization;
+using KLab.Monocle.Core;
 
 namespace KLab.Monocle.App;
 
@@ -25,8 +26,15 @@ public sealed class MonocleCliOptions
     public string? RpcSubcommand { get; init; }
     public IReadOnlyList<string> RpcArgs { get; init; } = Array.Empty<string>();
 
+    public const int DefaultExperienceWindowWidth = 1600;
+    public const int DefaultExperienceWindowHeight = 900;
+    public const int DefaultTestWindowWidth = 960;
+    public const int DefaultTestWindowHeight = 540;
+
     public bool Sandbox { get; init; }
     public bool Headless { get; init; }
+    public MonocleRunMode Mode { get; init; } = MonocleRunMode.Experience;
+    public bool ModeSpecified { get; init; }
     public bool Vsync { get; init; } = false;
     public bool VsyncSpecified { get; init; }
     public int MaxFps { get; init; }
@@ -59,6 +67,8 @@ public sealed class MonocleCliOptions
 
         bool sandbox = false;
         bool headless = false;
+        MonocleRunMode mode = MonocleRunMode.Experience;
+        bool modeSpecified = false;
         bool vsync = false;
         bool vsyncSpecified = false;
         int maxFps = 0;
@@ -73,8 +83,10 @@ public sealed class MonocleCliOptions
         string? bindingsPath = null;
         string? verifyUiOutputPath = null;
 
-        int winW = 1600;
-        int winH = 900;
+        int winW = DefaultExperienceWindowWidth;
+        int winH = DefaultExperienceWindowHeight;
+        bool winWSpecified = false;
+        bool winHSpecified = false;
         int renderW = 1920;
         int renderH = 1080;
         float hfov = 100f;
@@ -182,6 +194,14 @@ public sealed class MonocleCliOptions
                     case "--headless":
                         headless = true;
                         break;
+                    case "--mode":
+                        if (i + 1 < args.Length && TryParseRunModeToken(args[i + 1], out MonocleRunMode parsedMode))
+                        {
+                            mode = parsedMode;
+                            modeSpecified = true;
+                            i++;
+                        }
+                        break;
                     case "--vsync":
                         vsyncSpecified = true;
                         if (i + 1 < args.Length && TryParseBoolToken(args[i + 1], out bool vsyncVal))
@@ -232,11 +252,17 @@ public sealed class MonocleCliOptions
                         break;
                     case "--width":
                         if (i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int w))
+                        {
                             winW = Math.Clamp(w, 640, 3840);
+                            winWSpecified = true;
+                        }
                         break;
                     case "--height":
                         if (i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int h))
+                        {
                             winH = Math.Clamp(h, 360, 2160);
+                            winHSpecified = true;
+                        }
                         break;
                     case "--render-width":
                         if (i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int rw))
@@ -254,6 +280,15 @@ public sealed class MonocleCliOptions
             }
         }
 
+        MonocleRunMode effectiveMode = modeSpecified
+            ? mode
+            : (headless ? MonocleRunMode.Test : MonocleRunMode.Experience);
+        if (effectiveMode == MonocleRunMode.Test && !headless)
+        {
+            if (!winWSpecified) winW = DefaultTestWindowWidth;
+            if (!winHSpecified) winH = DefaultTestWindowHeight;
+        }
+
         return new MonocleCliOptions
         {
             Command = command,
@@ -262,6 +297,8 @@ public sealed class MonocleCliOptions
             RpcArgs = rpcArgs,
             Sandbox = sandbox,
             Headless = headless,
+            Mode = effectiveMode,
+            ModeSpecified = modeSpecified,
             Vsync = vsync,
             VsyncSpecified = vsyncSpecified,
             MaxFps = maxFps,
@@ -317,6 +354,22 @@ public sealed class MonocleCliOptions
             "uninstall" or "remove" => DriverSubcommand.Uninstall,
             _ => DriverSubcommand.Status,
         };
+
+    private static bool TryParseRunModeToken(string token, out MonocleRunMode mode)
+    {
+        switch (token.ToLowerInvariant())
+        {
+            case "test":
+                mode = MonocleRunMode.Test;
+                return true;
+            case "experience":
+                mode = MonocleRunMode.Experience;
+                return true;
+            default:
+                mode = MonocleRunMode.Experience;
+                return false;
+        }
+    }
 
     private static bool TryParseBoolToken(string token, out bool value)
     {

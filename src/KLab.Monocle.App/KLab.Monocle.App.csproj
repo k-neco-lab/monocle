@@ -44,6 +44,15 @@
     <EmbeddedResource Include="Assets\oculus_touch_right.png">
       <LogicalName>KLab.Monocle.App.Assets.oculus_touch_right.png</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="Assets\SceneProbe\scene_probe_actions.json">
+      <LogicalName>KLab.Monocle.App.Assets.SceneProbe.scene_probe_actions.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Assets\SceneProbe\scene_probe_bindings_oculus_touch.json">
+      <LogicalName>KLab.Monocle.App.Assets.SceneProbe.scene_probe_bindings_oculus_touch.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Assets\SceneProbe\scene_probe_bindings_knuckles.json">
+      <LogicalName>KLab.Monocle.App.Assets.SceneProbe.scene_probe_bindings_knuckles.json</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 
   <ItemGroup>

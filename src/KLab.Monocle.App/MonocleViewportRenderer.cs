@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using KLab.Monocle.Core;
 using Valve.VR;
@@ -23,6 +24,82 @@ namespace KLab.Monocle.App;
 
 internal static class WicTextureEncoder
 {
+    public static (int Width, int Height, byte[] BgraPixels) ReadBgraPixels(
+        ID3D11Device device,
+        ID3D11DeviceContext context,
+        ID3D11Texture2D source)
+    {
+        Texture2DDescription desc = source.Description;
+        var stagingDesc = new Texture2DDescription
+        {
+            Width = desc.Width,
+            Height = desc.Height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = desc.Format,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Staging,
+            BindFlags = BindFlags.None,
+            CPUAccessFlags = CpuAccessFlags.Read,
+            MiscFlags = ResourceOptionFlags.None,
+        };
+
+        using ID3D11Texture2D staging = device.CreateTexture2D(stagingDesc);
+        context.CopyResource(staging, source);
+
+        MappedSubresource mapped = context.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+        try
+        {
+            uint w = desc.Width;
+            uint h = desc.Height;
+            uint stride = mapped.RowPitch;
+            uint tightStride = w * 4;
+            bool isBgra = desc.Format is Format.B8G8R8A8_UNorm or Format.B8G8R8A8_UNorm_SRgb or Format.B8G8R8A8_Typeless;
+            byte[] bgra = new byte[tightStride * h];
+
+            unsafe
+            {
+                byte* srcBase = (byte*)mapped.DataPointer;
+                fixed (byte* dstBase = bgra)
+                {
+                    if (isBgra)
+                    {
+                        for (uint y = 0; y < h; y++)
+                        {
+                            Buffer.MemoryCopy(
+                                srcBase + (nint)(y * stride),
+                                dstBase + (nint)(y * tightStride),
+                                tightStride,
+                                tightStride);
+                        }
+                    }
+                    else
+                    {
+                        for (uint y = 0; y < h; y++)
+                        {
+                            byte* srcRow = srcBase + (nint)(y * stride);
+                            byte* dstRow = dstBase + (nint)(y * tightStride);
+                            for (uint x = 0; x < w; x++)
+                            {
+                                uint i = x * 4;
+                                dstRow[i] = srcRow[i + 2];
+                                dstRow[i + 1] = srcRow[i + 1];
+                                dstRow[i + 2] = srcRow[i];
+                                dstRow[i + 3] = srcRow[i + 3];
+                            }
+                        }
+                    }
+                }
+            }
+
+            return ((int)w, (int)h, bgra);
+        }
+        finally
+        {
+            context.Unmap(staging, 0);
+        }
+    }
+
     public static byte[] EncodeTextureToPng(ID3D11Device device, ID3D11DeviceContext context, ID3D11Texture2D source)
     {
         Texture2DDescription desc = source.Description;
@@ -139,6 +216,7 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
 
     private readonly object _captureLock = new();
     private TaskCompletionSource<byte[]>? _pendingCaptureTcs;
+    private TaskCompletionSource<CapturedFrameData>? _pendingRawCaptureTcs;
 
     private ID2D1Bitmap1? _targetBitmap;
     private ID3D11Texture2D? _cachedSharedTexture;
@@ -290,7 +368,8 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
         double nowSeconds,
         float fps,
         float frameMs,
-        bool gamepadConnected)
+        bool gamepadConnected,
+        TestBenchOverlayPanel? testBench = null)
     {
         if (_targetBitmap is null) return false;
         _lastFrameTimeSeconds = nowSeconds;
@@ -300,6 +379,7 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
         float logicalW = _pixelWidth / _displayScale;
         float logicalH = _pixelHeight / _displayScale;
         bool menuOpen = pauseMenu is { IsOpen: true };
+        bool showTestBench = !menuOpen && context.Snapshot.RunMode == MonocleRunMode.Test && testBench is not null;
 
         var sig = new HudSignature(
             context.Snapshot.ActiveHand,
@@ -350,17 +430,26 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
                 gamepadConnected,
                 opacity: 1.0f);
             MonocleSnapshot renderSnap = context.Snapshot;
-            _liveControllerOverlay.Render(
-                _d2dContext,
-                _dwriteFactory,
-                vp,
-                in renderSnap,
-                context.Bindings);
+            if (!showTestBench)
+            {
+                _liveControllerOverlay.Render(
+                    _d2dContext,
+                    _dwriteFactory,
+                    vp,
+                    in renderSnap,
+                    context.Bindings);
+            }
             DrawUnifiedReticle(_d2dContext, context.Snapshot, vp);
         }
         else if (menuOpen)
         {
             pauseMenu!.Render(_d2dContext, _dwriteFactory, logicalW, logicalH, nowSeconds, in context);
+        }
+
+        if (showTestBench)
+        {
+            MonocleSnapshot benchSnap = context.Snapshot;
+            testBench!.Render(_d2dContext, _dwriteFactory, logicalW, logicalH, in benchSnap);
         }
 
         _d2dContext.EndDraw();
@@ -420,13 +509,38 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
         return WaitWithTimeoutAsync(tcs.Task, cancellationToken);
     }
 
+    public Task<CapturedFrameData> CaptureRawFrameAsync(CancellationToken cancellationToken = default)
+    {
+        var tcs = new TaskCompletionSource<CapturedFrameData>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_captureLock)
+        {
+            _pendingRawCaptureTcs = tcs;
+        }
+
+        return WaitWithTimeoutAsync(tcs.Task, cancellationToken);
+    }
+
     public byte[] CaptureBackbufferPngBytes()
     {
         using ID3D11Texture2D backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
         return WicTextureEncoder.EncodeTextureToPng(_device, _context, backBuffer);
     }
 
-    private static async Task<byte[]> WaitWithTimeoutAsync(Task<byte[]> task, CancellationToken cancellationToken)
+    public CapturedFrameData CaptureBackbufferRawFrame()
+    {
+        using ID3D11Texture2D backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
+        (int w, int h, byte[] bgra) = WicTextureEncoder.ReadBgraPixels(_device, _context, backBuffer);
+        return new CapturedFrameData(
+            Width: w,
+            Height: h,
+            BgraPixels: bgra,
+            TimestampUs: MonocleSharedMemory.GetMonotonicMicroseconds(),
+            HmdPose: default,
+            LeftHandPose: default,
+            RightHandPose: default);
+    }
+
+    private static async Task<T> WaitWithTimeoutAsync<T>(Task<T> task, CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         linked.CancelAfter(3000);
@@ -435,22 +549,38 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
 
     private void ProcessPendingCaptureOnRenderThread()
     {
-        TaskCompletionSource<byte[]>? tcs;
+        TaskCompletionSource<byte[]>? pngTcs;
+        TaskCompletionSource<CapturedFrameData>? rawTcs;
         lock (_captureLock)
         {
-            tcs = _pendingCaptureTcs;
+            pngTcs = _pendingCaptureTcs;
             _pendingCaptureTcs = null;
+            rawTcs = _pendingRawCaptureTcs;
+            _pendingRawCaptureTcs = null;
         }
 
-        if (tcs is null) return;
-
-        try
+        if (pngTcs is not null)
         {
-            tcs.TrySetResult(CaptureBackbufferPngBytes());
+            try
+            {
+                pngTcs.TrySetResult(CaptureBackbufferPngBytes());
+            }
+            catch (Exception ex)
+            {
+                pngTcs.TrySetException(ex);
+            }
         }
-        catch (Exception ex)
+
+        if (rawTcs is not null)
         {
-            tcs.TrySetException(ex);
+            try
+            {
+                rawTcs.TrySetResult(CaptureBackbufferRawFrame());
+            }
+            catch (Exception ex)
+            {
+                rawTcs.TrySetException(ex);
+            }
         }
     }
 
@@ -1615,6 +1745,31 @@ internal sealed class HeadlessD3D11FrameCapture : IMonocleFrameCapture, IDisposa
         }
     }
 
+    public Task<CapturedFrameData> CaptureRawFrameAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            EnsureDevice();
+
+            MonocleTelemetrySnapshot telemetry = _telemetryAccessor();
+            CVRCompositor? compositor = _compositorAccessor();
+            if (telemetry.IsDriverActive && telemetry.SharedTextureHandle != 0 &&
+                TryCaptureRawFromSharedHandle(telemetry, out CapturedFrameData sharedRaw))
+            {
+                return Task.FromResult(sharedRaw);
+            }
+
+            if (compositor is not null && TryCaptureRawFromOpenVrMirror(compositor, out CapturedFrameData mirrorRaw))
+            {
+                return Task.FromResult(mirrorRaw);
+            }
+
+            return Task.FromResult(RenderFallbackStandbyRaw(telemetry));
+        }
+    }
+
     private void EnsureDevice()
     {
         if (_device is not null) return;
@@ -1747,10 +1902,147 @@ internal sealed class HeadlessD3D11FrameCapture : IMonocleFrameCapture, IDisposa
 
     private byte[] RenderFallbackStandbyPng(MonocleTelemetrySnapshot telemetry)
     {
+        using ID3D11Texture2D tex = CreateFallbackStandbyTexture(telemetry);
+        return WicTextureEncoder.EncodeTextureToPng(_device!, _context!, tex);
+    }
+
+    private CapturedFrameData RenderFallbackStandbyRaw(MonocleTelemetrySnapshot telemetry)
+    {
+        using ID3D11Texture2D tex = CreateFallbackStandbyTexture(telemetry);
+        (int w, int h, byte[] bgra) = WicTextureEncoder.ReadBgraPixels(_device!, _context!, tex);
+        return new CapturedFrameData(
+            Width: w,
+            Height: h,
+            BgraPixels: bgra,
+            TimestampUs: MonocleSharedMemory.GetMonotonicMicroseconds(),
+            HmdPose: default,
+            LeftHandPose: default,
+            RightHandPose: default);
+    }
+
+    private bool TryCaptureRawFromOpenVrMirror(CVRCompositor compositor, out CapturedFrameData rawFrame)
+    {
+        rawFrame = default;
+        nint srvPtr = nint.Zero;
+        EVRCompositorError err = compositor.GetMirrorTextureD3D11(EVREye.Eye_Left, _device!.NativePointer, ref srvPtr);
+        if (err != EVRCompositorError.None || srvPtr == nint.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            Marshal.AddRef(srvPtr);
+            using var srv = new ID3D11ShaderResourceView(srvPtr);
+            using ID3D11Resource res = srv.Resource;
+            using ID3D11Texture2D? srcTex = res.QueryInterfaceOrNull<ID3D11Texture2D>();
+            if (srcTex is null) return false;
+
+            Texture2DDescription srcDesc = srcTex.Description;
+            Format fmt = srcDesc.Format switch
+            {
+                Format.R8G8B8A8_UNorm or Format.R8G8B8A8_UNorm_SRgb or Format.R8G8B8A8_Typeless => Format.R8G8B8A8_UNorm,
+                Format.B8G8R8A8_UNorm or Format.B8G8R8A8_UNorm_SRgb or Format.B8G8R8A8_Typeless => Format.B8G8R8A8_UNorm,
+                _ => Format.Unknown,
+            };
+            if (fmt == Format.Unknown) return false;
+
+            (int w, int h, byte[] bgra) = WicTextureEncoder.ReadBgraPixels(_device!, _context!, srcTex);
+            rawFrame = new CapturedFrameData(w, h, bgra, MonocleSharedMemory.GetMonotonicMicroseconds(), default, default, default);
+            return true;
+        }
+        finally
+        {
+            try { compositor.ReleaseMirrorTextureD3D11(srvPtr); } catch { }
+        }
+    }
+
+    private bool TryCaptureRawFromSharedHandle(MonocleTelemetrySnapshot telemetry, out CapturedFrameData rawFrame)
+    {
+        rawFrame = default;
+        nint rawHandle = unchecked((nint)telemetry.SharedTextureHandle);
+        ID3D11Texture2D? sharedTex = null;
+        try
+        {
+            sharedTex = _device!.OpenSharedResource<ID3D11Texture2D>(rawHandle);
+        }
+        catch
+        {
+            try
+            {
+                using ID3D11Device1 dev1 = _device!.QueryInterface<ID3D11Device1>();
+                sharedTex = dev1.OpenSharedResource1<ID3D11Texture2D>(rawHandle);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        using (sharedTex)
+        {
+            Texture2DDescription srcDesc = sharedTex.Description;
+            int eyeW = Math.Clamp(telemetry.EyeWidth > 0 ? telemetry.EyeWidth : (int)(srcDesc.Width / 2), 1, (int)srcDesc.Width);
+            int eyeH = Math.Clamp(telemetry.EyeHeight > 0 ? telemetry.EyeHeight : (int)srcDesc.Height, 1, (int)srcDesc.Height);
+            Format fmt = srcDesc.Format switch
+            {
+                Format.R8G8B8A8_UNorm or Format.R8G8B8A8_UNorm_SRgb or Format.R8G8B8A8_Typeless => Format.R8G8B8A8_UNorm,
+                Format.B8G8R8A8_UNorm or Format.B8G8R8A8_UNorm_SRgb or Format.B8G8R8A8_Typeless => Format.B8G8R8A8_UNorm,
+                _ => Format.Unknown,
+            };
+            if (fmt == Format.Unknown) return false;
+
+            using ID3D11Texture2D eyeTex = _device!.CreateTexture2D(new Texture2DDescription
+            {
+                Width = (uint)eyeW,
+                Height = (uint)eyeH,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = fmt,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.ShaderResource,
+            });
+
+            var box = new Box(0, 0, 0, eyeW, eyeH, 1);
+            if ((srcDesc.MiscFlags & ResourceOptionFlags.SharedKeyedMutex) != 0)
+            {
+                using IDXGIKeyedMutex? keyedMutex = sharedTex.QueryInterfaceOrNull<IDXGIKeyedMutex>();
+                if (keyedMutex is not null)
+                {
+                    if (MonocleViewportRenderer.TryAcquireKeyedMutex(keyedMutex, 0, 50) != 0)
+                    {
+                        return false;
+                    }
+
+                    try
+                    {
+                        _context!.CopySubresourceRegion(eyeTex, 0, 0, 0, 0, sharedTex, 0, box);
+                    }
+                    finally
+                    {
+                        keyedMutex.ReleaseSync(0);
+                    }
+
+                    (int rw, int rh, byte[] rbgra) = WicTextureEncoder.ReadBgraPixels(_device!, _context!, eyeTex);
+                    rawFrame = new CapturedFrameData(rw, rh, rbgra, MonocleSharedMemory.GetMonotonicMicroseconds(), default, default, default);
+                    return true;
+                }
+            }
+
+            _context!.CopySubresourceRegion(eyeTex, 0, 0, 0, 0, sharedTex, 0, box);
+            (int w, int h, byte[] bgra) = WicTextureEncoder.ReadBgraPixels(_device!, _context!, eyeTex);
+            rawFrame = new CapturedFrameData(w, h, bgra, MonocleSharedMemory.GetMonotonicMicroseconds(), default, default, default);
+            return true;
+        }
+    }
+
+    private ID3D11Texture2D CreateFallbackStandbyTexture(MonocleTelemetrySnapshot telemetry)
+    {
         int w = telemetry.EyeWidth > 0 ? telemetry.EyeWidth : _displayConfig.RenderWidth;
         int h = telemetry.EyeHeight > 0 ? telemetry.EyeHeight : _displayConfig.RenderHeight;
 
-        using ID3D11Texture2D tex = _device!.CreateTexture2D(new Texture2DDescription
+        ID3D11Texture2D tex = _device!.CreateTexture2D(new Texture2DDescription
         {
             Width = (uint)w,
             Height = (uint)h,
@@ -1787,7 +2079,7 @@ internal sealed class HeadlessD3D11FrameCapture : IMonocleFrameCapture, IDisposa
         d2dCtx.DrawText(caption, font, new RawRectF(0, 0, w, h), brush);
         d2dCtx.EndDraw();
 
-        return WicTextureEncoder.EncodeTextureToPng(_device, _context!, tex);
+        return tex;
     }
 
     public void Dispose()
@@ -1807,11 +2099,20 @@ internal sealed class HeadlessD3D11FrameCapture : IMonocleFrameCapture, IDisposa
 /// <summary>
 /// Lightweight offscreen D3D11 VRApplication_Scene frame submitter for --headless mode.
 /// Keeps SteamVR vrcompositor in active scene compositing state (WaitGetPoses + Submit)
-/// so world-space overlays and live eye textures composite cleanly without an external game.
+/// so world-space overlays and live eye textures composite cleanly without an external game,
+/// and optionally pumps IVRInput action/skeletal state into a <see cref="SceneInputProbeTracker"/>.
 /// </summary>
 internal sealed class HeadlessScenePumper : IDisposable
 {
+    private static readonly (string ResourceName, string FileName)[] SceneProbeAssets =
+    [
+        ("KLab.Monocle.App.Assets.SceneProbe.scene_probe_actions.json", "scene_probe_actions.json"),
+        ("KLab.Monocle.App.Assets.SceneProbe.scene_probe_bindings_oculus_touch.json", "scene_probe_bindings_oculus_touch.json"),
+        ("KLab.Monocle.App.Assets.SceneProbe.scene_probe_bindings_knuckles.json", "scene_probe_bindings_knuckles.json"),
+    ];
+
     private readonly Func<CVRCompositor?> _compositorAccessor;
+    private readonly SceneInputProbeTracker? _inputProbe;
     private readonly int _width;
     private readonly int _height;
     private readonly TrackedDevicePose_t[] _renderPoses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
@@ -1821,9 +2122,14 @@ internal sealed class HeadlessScenePumper : IDisposable
     private volatile bool _running;
     private bool _disposed;
 
-    public HeadlessScenePumper(Func<CVRCompositor?> compositorAccessor, int width = 640, int height = 360)
+    public HeadlessScenePumper(
+        Func<CVRCompositor?> compositorAccessor,
+        SceneInputProbeTracker? inputProbe = null,
+        int width = 640,
+        int height = 360)
     {
         _compositorAccessor = compositorAccessor;
+        _inputProbe = inputProbe;
         _width = Math.Clamp(width, 256, 1920);
         _height = Math.Clamp(height, 256, 1080);
     }
@@ -1845,12 +2151,202 @@ internal sealed class HeadlessScenePumper : IDisposable
         _running = false;
     }
 
+    private sealed class SceneInputHandles
+    {
+        public ulong ActionSet;
+        public ulong LeftSource;
+        public ulong RightSource;
+        public ulong TriggerClick;
+        public ulong TriggerPull;
+        public ulong TriggerTouch;
+        public ulong GripClick;
+        public ulong GripPull;
+        public ulong GripTouch;
+        public ulong StickXy;
+        public ulong StickClick;
+        public ulong StickTouch;
+        public ulong PrimaryClick;
+        public ulong PrimaryTouch;
+        public ulong SecondaryClick;
+        public ulong SecondaryTouch;
+        public ulong MenuClick;
+        public ulong SystemClick;
+        public ulong ThumbRestTouch;
+        public ulong SkeletonLeft;
+        public ulong SkeletonRight;
+        public VRActiveActionSet_t[] ActiveSets = [];
+    }
+
+    private static SceneInputHandles? TryInitializeSceneInputProbe(out string? tempManifestDir)
+    {
+        tempManifestDir = null;
+        CVRInput? vrInput = OpenVR.Input;
+        if (vrInput is null)
+        {
+            return null;
+        }
+
+        string dir = Path.Combine(
+            Path.GetTempPath(),
+            $"monocle-scene-probe-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        tempManifestDir = dir;
+
+        Assembly asm = Assembly.GetExecutingAssembly();
+        foreach ((string resName, string fileName) in SceneProbeAssets)
+        {
+            using Stream? stream = asm.GetManifestResourceStream(resName);
+            if (stream is null)
+            {
+                return null;
+            }
+            string dest = Path.Combine(dir, fileName);
+            using FileStream fs = File.Create(dest);
+            stream.CopyTo(fs);
+        }
+
+        string manifestPath = Path.Combine(dir, "scene_probe_actions.json");
+        if (vrInput.SetActionManifestPath(manifestPath) != EVRInputError.None)
+        {
+            return null;
+        }
+
+        var h = new SceneInputHandles();
+        if (vrInput.GetActionSetHandle("/actions/scene_probe", ref h.ActionSet) != EVRInputError.None ||
+            h.ActionSet == OpenVR.k_ulInvalidActionSetHandle)
+        {
+            return null;
+        }
+
+        vrInput.GetInputSourceHandle("/user/hand/left", ref h.LeftSource);
+        vrInput.GetInputSourceHandle("/user/hand/right", ref h.RightSource);
+
+        vrInput.GetActionHandle("/actions/scene_probe/in/trigger_click", ref h.TriggerClick);
+        vrInput.GetActionHandle("/actions/scene_probe/in/trigger_pull", ref h.TriggerPull);
+        vrInput.GetActionHandle("/actions/scene_probe/in/trigger_touch", ref h.TriggerTouch);
+        vrInput.GetActionHandle("/actions/scene_probe/in/grip_click", ref h.GripClick);
+        vrInput.GetActionHandle("/actions/scene_probe/in/grip_pull", ref h.GripPull);
+        vrInput.GetActionHandle("/actions/scene_probe/in/grip_touch", ref h.GripTouch);
+        vrInput.GetActionHandle("/actions/scene_probe/in/stick_xy", ref h.StickXy);
+        vrInput.GetActionHandle("/actions/scene_probe/in/stick_click", ref h.StickClick);
+        vrInput.GetActionHandle("/actions/scene_probe/in/stick_touch", ref h.StickTouch);
+        vrInput.GetActionHandle("/actions/scene_probe/in/primary_click", ref h.PrimaryClick);
+        vrInput.GetActionHandle("/actions/scene_probe/in/primary_touch", ref h.PrimaryTouch);
+        vrInput.GetActionHandle("/actions/scene_probe/in/secondary_click", ref h.SecondaryClick);
+        vrInput.GetActionHandle("/actions/scene_probe/in/secondary_touch", ref h.SecondaryTouch);
+        vrInput.GetActionHandle("/actions/scene_probe/in/menu_click", ref h.MenuClick);
+        vrInput.GetActionHandle("/actions/scene_probe/in/system_click", ref h.SystemClick);
+        vrInput.GetActionHandle("/actions/scene_probe/in/thumbrest_touch", ref h.ThumbRestTouch);
+        vrInput.GetActionHandle("/actions/scene_probe/in/skeleton_left", ref h.SkeletonLeft);
+        vrInput.GetActionHandle("/actions/scene_probe/in/skeleton_right", ref h.SkeletonRight);
+
+        h.ActiveSets =
+        [
+            new VRActiveActionSet_t
+            {
+                ulActionSet = h.ActionSet,
+                ulRestrictedToDevice = OpenVR.k_ulInvalidInputValueHandle,
+                nPriority = 0,
+            },
+        ];
+
+        return h;
+    }
+
+    private static bool ReadDigital(CVRInput vrInput, ulong actionHandle, ulong restrictToDevice)
+    {
+        if (actionHandle == OpenVR.k_ulInvalidActionHandle) return false;
+        var data = default(InputDigitalActionData_t);
+        EVRInputError err = vrInput.GetDigitalActionData(
+            actionHandle,
+            ref data,
+            (uint)Marshal.SizeOf<InputDigitalActionData_t>(),
+            restrictToDevice);
+        return err == EVRInputError.None && data.bActive && data.bState;
+    }
+
+    private static (float X, float Y) ReadAnalog(CVRInput vrInput, ulong actionHandle, ulong restrictToDevice)
+    {
+        if (actionHandle == OpenVR.k_ulInvalidActionHandle) return (0f, 0f);
+        var data = default(InputAnalogActionData_t);
+        EVRInputError err = vrInput.GetAnalogActionData(
+            actionHandle,
+            ref data,
+            (uint)Marshal.SizeOf<InputAnalogActionData_t>(),
+            restrictToDevice);
+        return err == EVRInputError.None && data.bActive ? (data.x, data.y) : (0f, 0f);
+    }
+
+    private static VRSkeletalSummaryData_t ReadSkeletonSummary(CVRInput vrInput, ulong skeletonActionHandle)
+    {
+        var summary = default(VRSkeletalSummaryData_t);
+        if (skeletonActionHandle == OpenVR.k_ulInvalidActionHandle) return summary;
+        if (vrInput.GetSkeletalSummaryData(skeletonActionHandle, EVRSummaryType.FromAnimation, ref summary) != EVRInputError.None)
+        {
+            vrInput.GetSkeletalSummaryData(skeletonActionHandle, EVRSummaryType.FromDevice, ref summary);
+        }
+        return summary;
+    }
+
+    private static SceneHandInputSample SampleHand(CVRInput vrInput, SceneInputHandles h, ulong sourceHandle, ulong skeletonHandle)
+    {
+        (float trigPull, _) = ReadAnalog(vrInput, h.TriggerPull, sourceHandle);
+        (float gripPull, _) = ReadAnalog(vrInput, h.GripPull, sourceHandle);
+        (float joyX, float joyY) = ReadAnalog(vrInput, h.StickXy, sourceHandle);
+        VRSkeletalSummaryData_t skel = ReadSkeletonSummary(vrInput, skeletonHandle);
+
+        return new SceneHandInputSample(
+            TriggerPull: trigPull,
+            TriggerClick: ReadDigital(vrInput, h.TriggerClick, sourceHandle),
+            TriggerTouch: ReadDigital(vrInput, h.TriggerTouch, sourceHandle),
+            GripPull: gripPull,
+            GripClick: ReadDigital(vrInput, h.GripClick, sourceHandle),
+            GripTouch: ReadDigital(vrInput, h.GripTouch, sourceHandle),
+            JoystickX: joyX,
+            JoystickY: joyY,
+            JoystickClick: ReadDigital(vrInput, h.StickClick, sourceHandle),
+            JoystickTouch: ReadDigital(vrInput, h.StickTouch, sourceHandle),
+            PrimaryClick: ReadDigital(vrInput, h.PrimaryClick, sourceHandle),
+            PrimaryTouch: ReadDigital(vrInput, h.PrimaryTouch, sourceHandle),
+            SecondaryClick: ReadDigital(vrInput, h.SecondaryClick, sourceHandle),
+            SecondaryTouch: ReadDigital(vrInput, h.SecondaryTouch, sourceHandle),
+            MenuClick: ReadDigital(vrInput, h.MenuClick, sourceHandle),
+            SystemClick: ReadDigital(vrInput, h.SystemClick, sourceHandle),
+            ThumbRestTouch: ReadDigital(vrInput, h.ThumbRestTouch, sourceHandle),
+            ThumbCurl: skel.flFingerCurl0,
+            IndexCurl: skel.flFingerCurl1,
+            MiddleCurl: skel.flFingerCurl2,
+            RingCurl: skel.flFingerCurl3,
+            PinkyCurl: skel.flFingerCurl4);
+    }
+
+    private void PumpSceneInputProbe(SceneInputHandles handles)
+    {
+        if (_inputProbe is null) return;
+        CVRInput? vrInput = OpenVR.Input;
+        if (vrInput is null) return;
+
+        EVRInputError err = vrInput.UpdateActionState(
+            handles.ActiveSets,
+            (uint)Marshal.SizeOf<VRActiveActionSet_t>());
+        if (err != EVRInputError.None)
+        {
+            return;
+        }
+
+        SceneHandInputSample left = SampleHand(vrInput, handles, handles.LeftSource, handles.SkeletonLeft);
+        SceneHandInputSample right = SampleHand(vrInput, handles, handles.RightSource, handles.SkeletonRight);
+        _inputProbe.RecordSample(in left, in right, MonocleSharedMemory.GetMonotonicMicroseconds());
+    }
+
     private void PumpLoop()
     {
         ID3D11Device? device = null;
         ID3D11DeviceContext? context = null;
         ID3D11Texture2D? backdrop = null;
         ID3D11RenderTargetView? rtv = null;
+        string? tempManifestDir = null;
+        SceneInputHandles? inputHandles = null;
 
         try
         {
@@ -1881,6 +2377,12 @@ internal sealed class HeadlessScenePumper : IDisposable
             rtv = device.CreateRenderTargetView(backdrop);
             context!.ClearRenderTargetView(rtv, new Color4(0x14 / 255f, 0x1A / 255f, 0x22 / 255f, 1.0f));
             context.Flush();
+
+            if (_inputProbe is not null)
+            {
+                inputHandles = TryInitializeSceneInputProbe(out tempManifestDir);
+                _inputProbe.SetActive(inputHandles is not null);
+            }
 
             var texture = new Texture_t
             {
@@ -1919,6 +2421,18 @@ internal sealed class HeadlessScenePumper : IDisposable
 
                 if (!_running) break;
 
+                if (inputHandles is not null)
+                {
+                    try
+                    {
+                        PumpSceneInputProbe(inputHandles);
+                    }
+                    catch
+                    {
+                        // Non-fatal: continue scene pumping even if an individual input frame query fails.
+                    }
+                }
+
                 if (waitErr == EVRCompositorError.None && compositor.CanRenderScene())
                 {
                     try
@@ -1944,6 +2458,11 @@ internal sealed class HeadlessScenePumper : IDisposable
         }
         finally
         {
+            _inputProbe?.SetActive(false);
+            if (!string.IsNullOrEmpty(tempManifestDir))
+            {
+                try { Directory.Delete(tempManifestDir, recursive: true); } catch { }
+            }
             rtv?.Dispose();
             backdrop?.Dispose();
             context?.Dispose();

@@ -10,6 +10,12 @@ public enum InteractionMode
     Menu = 2,
 }
 
+public enum MonocleRunMode
+{
+    Experience = 0,
+    Test = 1,
+}
+
 public enum HandSide
 {
     Left = 0,
@@ -292,7 +298,8 @@ public readonly record struct MonocleSnapshot(
     float AimModeBlend = 0f,
     bool IsMouseStickHeld = false,
     bool IsWristRotateHeld = false,
-    bool ShowControllerOverlay = true)
+    bool ShowControllerOverlay = true,
+    MonocleRunMode RunMode = MonocleRunMode.Experience)
 {
     /// <summary>
     /// Unified visibility gate for Monocle's center reticle:

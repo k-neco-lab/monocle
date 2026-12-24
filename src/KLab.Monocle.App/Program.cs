@@ -134,6 +134,7 @@ internal static partial class Program
               --sandbox               Launch inside an isolated SteamVR sandbox (zero host pollution)
               --sandbox-dir <path>    Use a specific directory for the isolated SteamVR sandbox
               --headless              Run without opening an SDL3 window (automation / CI host)
+              --mode <test|experience> Run mode: windowed Test Bench (960x540, no focus grab) or Experience (default windowed: experience, headless: test)
               --vsync [on|off]        Enable or disable VSync (default: off, new-eye-frame driven low-latency)
               --max-fps <N>           Optional FPS cap (0 = automatic display/HMD cap, default: 0)
               --hz <30..360>          Virtual HMD refresh rate in Hz (default: 144)
@@ -150,8 +151,8 @@ internal static partial class Program
 
             RPC Commands:
               ping, state, step, wait-frames, aim-uv, aim-world, click, drag, scroll,
-              set-input, set-mode, set-hmd, set-hand, capture, haptics, wait-haptic,
-              record-start, record-stop, replay, reset, shutdown
+              set-input, set-mode, set-hmd, set-hand, capture, capture-burst, scene-input,
+              haptics, wait-haptic, record-start, record-stop, replay, reset, shutdown
 
             Interactive Controls (Windowed Mode, v14 symmetric bindings, customizable via Esc Settings Panel):
               Esc                     Toggle Monocle settings panel (releases mouse capture)
@@ -193,6 +194,8 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
     private readonly DriverLivenessTracker _livenessTracker = new(heartbeatTimeoutSeconds: 0.20);
     private readonly SteamVrLauncher _steamVrLauncher = new();
     private readonly MonoclePauseMenu _pauseMenu = new();
+    private readonly TestBenchOverlayPanel _testBench = new();
+    private readonly SceneInputProbeTracker _sceneInputProbe = new();
     private readonly MonocleUpdateClient _updateClient = new();
     private readonly Stopwatch _uptimeClock = Stopwatch.StartNew();
     private readonly CancellationTokenSource _calloutDismissCts = new();
@@ -255,6 +258,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
     private uint _userActivitySeq;
     private KeyMoveState _lastMoveState;
     private GamepadState _lastGamepadState;
+    private MonocleRunMode _lastSyncedRunMode;
 
     private void MarkUserActivity() => Interlocked.Increment(ref _userActivitySeq);
 
@@ -275,7 +279,8 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         _vsync = options.VsyncSpecified ? options.Vsync : _bindings.Vsync;
         _bindings.Vsync = _vsync;
 
-        _input = new MonocleInputController(_displayConfig, bindings: _bindings);
+        _input = new MonocleInputController(_displayConfig, bindings: _bindings, runMode: options.Mode);
+        _lastSyncedRunMode = options.Mode;
     }
 
     public int Run()
@@ -447,7 +452,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         _headlessCapture = new HeadlessD3D11FrameCapture(_displayConfig, GetCompositor, GetTelemetry);
         if (_vrIsSceneApp)
         {
-            _headlessScenePumper = new HeadlessScenePumper(GetCompositor);
+            _headlessScenePumper = new HeadlessScenePumper(GetCompositor, _sceneInputProbe);
             _headlessScenePumper.Start();
         }
 
@@ -504,6 +509,44 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         return 0;
     }
 
+    private string FormatWindowTitle(MonocleRunMode mode) =>
+        (mode, _options.Sandbox) switch
+        {
+            (MonocleRunMode.Test, true) => "Monocle [Test Bench] [Sandbox]",
+            (MonocleRunMode.Test, false) => "Monocle [Test Bench]",
+            (_, true) => "Monocle [Sandbox]",
+            _ => "Monocle",
+        };
+
+    private void SyncRunModeWindowAndHooks(MonocleRunMode currentMode)
+    {
+        if (currentMode == _lastSyncedRunMode)
+        {
+            return;
+        }
+
+        _lastSyncedRunMode = currentMode;
+        if (_window != nint.Zero)
+        {
+            SDL.SetWindowTitle(_window, FormatWindowTitle(currentMode));
+        }
+
+        if (currentMode == MonocleRunMode.Experience)
+        {
+            if (_rawInput is null)
+            {
+                InitializeRawInputBridge();
+            }
+            if (_physicalMouseHook is null)
+            {
+                InitializePhysicalMouseHook();
+            }
+        }
+
+        SyncRawInputForwarding();
+        SyncMouseCaptureAndCursor();
+    }
+
     private int RunWindowedLoop()
     {
         if (!SDL.Init(SDL.InitFlags.Video | SDL.InitFlags.Gamepad))
@@ -512,7 +555,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         }
         _sdlInitialized = true;
 
-        string title = _options.Sandbox ? "Monocle [Sandbox]" : "Monocle";
+        string title = FormatWindowTitle(_options.Mode);
         _window = SDL.CreateWindow(
             title,
             _options.WindowWidth,
@@ -542,8 +585,11 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         _frameWaiter = new HighResFrameWaiter();
         _displayRefreshHz = QueryWindowDisplayRefreshHz();
         SyncWindowVisibilityFlags();
-        InitializeRawInputBridge();
-        InitializePhysicalMouseHook();
+        if (_options.Mode == MonocleRunMode.Experience)
+        {
+            InitializeRawInputBridge();
+            InitializePhysicalMouseHook();
+        }
         AttachInitialGamepad();
         SyncMouseCaptureAndCursor();
         StartBackgroundUpdateCheckIfEnabled();
@@ -622,7 +668,8 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
                 _input.SetDashboardOrHomeActive(dashboardActive);
                 bool fgIsSceneApp = telemetry.IsDriverActive && !_pauseMenu.IsOpen && !_windowMinimized && IsForegroundSteamVrSceneApp();
                 _input.SetSceneCompanionFocused(fgIsSceneApp, recentInjectedClick);
-                if (telemetry.IsDriverActive && !wasConnected && !_pauseMenu.IsOpen && _input.IsInputCaptureActive)
+                if (telemetry.IsDriverActive && !wasConnected && !_pauseMenu.IsOpen && _input.IsInputCaptureActive &&
+                    _input.RunMode == MonocleRunMode.Experience)
                 {
                     _input.CaptureCursor();
                 }
@@ -655,6 +702,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
                 snapshot = _input.Step(dt, moveState, gamepadState);
             }
 
+            SyncRunModeWindowAndHooks(snapshot.RunMode);
             _sharedMemory?.WriteHostState(in snapshot, userActivitySeq: Volatile.Read(ref _userActivitySeq));
 
             UpdateSteamVrCalloutDismissal(telemetry.IsDriverActive, dashboardActive);
@@ -718,7 +766,8 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
                     frameStart,
                     currentFps,
                     smoothedFrameMs,
-                    gamepadState.Connected);
+                    gamepadState.Connected,
+                    _testBench);
 
                 double now = _uptimeClock.Elapsed.TotalSeconds;
                 lastPresentTimeSeconds = now;
@@ -883,7 +932,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         lock (_stateLock)
         {
             _input.ClearTransientInputs();
-            if (_input.IsDriverConnected && _input.IsWindowFocused)
+            if (_input.IsDriverConnected && _input.IsWindowFocused && _input.RunMode == MonocleRunMode.Experience)
             {
                 _input.CaptureCursor();
             }
@@ -959,7 +1008,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
                 {
                     _input.SetWindowMinimized(false);
                     _input.SetWindowFocused(true);
-                    if (_input.IsDriverConnected && !_pauseMenu.IsOpen)
+                    if (_input.IsDriverConnected && !_pauseMenu.IsOpen && _input.RunMode == MonocleRunMode.Experience)
                     {
                         _input.CaptureCursor();
                     }
@@ -1120,15 +1169,33 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         }
 
         bool isConnected;
+        bool isTestMode;
+        bool testBenchHandled = false;
         lock (_stateLock)
         {
             _input.SetPointerInsideViewport(true);
             isConnected = _input.IsDriverConnected;
+            isTestMode = _input.RunMode == MonocleRunMode.Test;
+            if (isTestMode)
+            {
+                testBenchHandled = _testBench.OnMouseMove(logicalX, logicalY, _input);
+            }
+        }
+
+        if (testBenchHandled)
+        {
+            MarkUserActivity();
+            return;
         }
 
         if (!isConnected)
         {
             _standbyLaunchHovered = HitTestStandbyLaunchButton(logicalX, logicalY);
+            return;
+        }
+
+        if (isTestMode)
+        {
             return;
         }
 
@@ -1162,9 +1229,33 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         }
 
         bool isConnected;
+        bool isTestMode;
+        bool testBenchConsumed = false;
+        MonocleRunMode modeAfterClick = MonocleRunMode.Experience;
         lock (_stateLock)
         {
             isConnected = _input.IsDriverConnected;
+            isTestMode = _input.RunMode == MonocleRunMode.Test;
+            if (isTestMode)
+            {
+                if (down && button == SDL.ButtonLeft)
+                {
+                    testBenchConsumed = _testBench.OnMouseButtonDown(logicalX, logicalY, _input);
+                }
+                else if (!down && button == SDL.ButtonLeft)
+                {
+                    _testBench.OnMouseButtonUp();
+                    testBenchConsumed = _testBench.ContainsPoint(logicalX, logicalY);
+                }
+                modeAfterClick = _input.RunMode;
+            }
+        }
+
+        if (testBenchConsumed)
+        {
+            SyncRunModeWindowAndHooks(modeAfterClick);
+            SyncMouseCaptureAndCursor();
+            return;
         }
 
         if (!isConnected)
@@ -1180,9 +1271,12 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
                     if (launched || _steamVrLauncher.IsLaunching(nowSec))
                     {
                         _standbyLaunchHovered = false;
-                        lock (_stateLock)
+                        if (!isTestMode)
                         {
-                            _input.BeginLaunchCapture();
+                            lock (_stateLock)
+                            {
+                                _input.BeginLaunchCapture();
+                            }
                         }
                     }
                 }
@@ -1195,10 +1289,15 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
             return;
         }
 
+        if (isTestMode)
+        {
+            return;
+        }
+
         bool persistConfigChange = false;
         lock (_stateLock)
         {
-            if (down && button == SDL.ButtonLeft && !_input.IsCursorCaptured)
+            if (down && button == SDL.ButtonLeft && !_input.IsCursorCaptured && _input.RunMode == MonocleRunMode.Experience)
             {
                 _input.CaptureCursor();
             }
@@ -2250,6 +2349,22 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         }
         throw new InvalidOperationException("No frame capture renderer is active.");
     }
+
+    public Task<CapturedFrameData> CaptureRawFrameAsync(CancellationToken cancellationToken = default)
+    {
+        if (_renderer is not null)
+        {
+            return _renderer.CaptureRawFrameAsync(cancellationToken);
+        }
+        if (_headlessCapture is not null)
+        {
+            return _headlessCapture.CaptureRawFrameAsync(cancellationToken);
+        }
+        throw new InvalidOperationException("No frame capture renderer is active.");
+    }
+
+    public SceneInputProbeSnapshot GetSceneInputState(bool reset = false) =>
+        _sceneInputProbe.GetSnapshot(reset);
 
     public void RequestShutdown()
     {

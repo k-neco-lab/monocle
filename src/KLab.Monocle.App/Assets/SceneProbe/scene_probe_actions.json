@@ -1,0 +1,118 @@
+{
+  "default_bindings": [
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "scene_probe_bindings_oculus_touch.json"
+    },
+    {
+      "controller_type": "knuckles",
+      "binding_url": "scene_probe_bindings_knuckles.json"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/scene_probe/in/trigger_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/trigger_pull",
+      "type": "vector1"
+    },
+    {
+      "name": "/actions/scene_probe/in/trigger_touch",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/grip_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/grip_pull",
+      "type": "vector1"
+    },
+    {
+      "name": "/actions/scene_probe/in/grip_touch",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/stick_xy",
+      "type": "vector2"
+    },
+    {
+      "name": "/actions/scene_probe/in/stick_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/stick_touch",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/primary_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/primary_touch",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/secondary_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/secondary_touch",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/menu_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/system_click",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/thumbrest_touch",
+      "type": "boolean"
+    },
+    {
+      "name": "/actions/scene_probe/in/skeleton_left",
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/left"
+    },
+    {
+      "name": "/actions/scene_probe/in/skeleton_right",
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/right"
+    }
+  ],
+  "action_sets": [
+    {
+      "name": "/actions/scene_probe",
+      "usage": "leftright"
+    }
+  ],
+  "localization": [
+    {
+      "language_tag": "en_US",
+      "/actions/scene_probe": "Monocle Scene Input Probe",
+      "/actions/scene_probe/in/trigger_click": "Trigger Click",
+      "/actions/scene_probe/in/trigger_pull": "Trigger Pull",
+      "/actions/scene_probe/in/trigger_touch": "Trigger Touch",
+      "/actions/scene_probe/in/grip_click": "Grip Click",
+      "/actions/scene_probe/in/grip_pull": "Grip Pull",
+      "/actions/scene_probe/in/grip_touch": "Grip Touch",
+      "/actions/scene_probe/in/stick_xy": "Stick XY",
+      "/actions/scene_probe/in/stick_click": "Stick Click",
+      "/actions/scene_probe/in/stick_touch": "Stick Touch",
+      "/actions/scene_probe/in/primary_click": "Primary Click",
+      "/actions/scene_probe/in/primary_touch": "Primary Touch",
+      "/actions/scene_probe/in/secondary_click": "Secondary Click",
+      "/actions/scene_probe/in/secondary_touch": "Secondary Touch",
+      "/actions/scene_probe/in/menu_click": "Menu Click",
+      "/actions/scene_probe/in/system_click": "System Click",
+      "/actions/scene_probe/in/thumbrest_touch": "ThumbRest Touch",
+      "/actions/scene_probe/in/skeleton_left": "Left Hand Skeleton",
+      "/actions/scene_probe/in/skeleton_right": "Right Hand Skeleton"
+    }
+  ]
+}

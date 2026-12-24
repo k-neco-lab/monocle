@@ -16,9 +16,93 @@ public interface IMonocleAutomationHost
     MonocleTelemetrySnapshot GetTelemetry();
     IReadOnlyList<HapticVibrationEvent> GetHaptics(ulong afterSequence, out ulong latestSequence);
     Task<byte[]> CapturePngAsync(CancellationToken cancellationToken = default);
+    Task<CapturedFrameData> CaptureRawFrameAsync(CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Raw BGRA8 frame capture is not configured on this host.");
+    Task<CaptureBurstResult> CaptureBurstAsync(
+        int frameCount,
+        int intervalFrames,
+        PixelRect? roi = null,
+        bool savePngs = false,
+        string? outputDir = null,
+        double? spikeMadThreshold = null,
+        CancellationToken cancellationToken = default) =>
+        CaptureBurstHelper.CaptureDefaultAsync(
+            this, frameCount, intervalFrames, roi, savePngs, outputDir, spikeMadThreshold, cancellationToken);
+    SceneInputProbeSnapshot GetSceneInputState(bool reset = false) => SceneInputProbeSnapshot.Inactive;
     string? VrPathregOverride => Environment.GetEnvironmentVariable("VR_PATHREG_OVERRIDE");
     void OnFrameStepped(MonocleSnapshot snapshot, float deltaSeconds) { }
     void RequestShutdown() { }
+}
+
+internal static class CaptureBurstHelper
+{
+    public static async Task<CaptureBurstResult> CaptureDefaultAsync(
+        IMonocleAutomationHost host,
+        int frameCount,
+        int intervalFrames,
+        PixelRect? roi,
+        bool savePngs,
+        string? outputDir,
+        double? spikeMadThreshold,
+        CancellationToken ct)
+    {
+        int count = Math.Clamp(frameCount, 1, 300);
+        int interval = Math.Clamp(intervalFrames, 1, 60);
+        var frames = new List<CapturedFrameData>(count);
+        List<string?>? savedPaths = savePngs ? new List<string?>(count) : null;
+
+        string? resolvedDir = null;
+        if (savePngs)
+        {
+            resolvedDir = string.IsNullOrWhiteSpace(outputDir)
+                ? Path.Combine(Path.GetTempPath(), $"monocle-burst-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"[..36])
+                : Path.GetFullPath(outputDir);
+            Directory.CreateDirectory(resolvedDir);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            MonocleSnapshot snap = host.ExecuteOnState(static ctrl => ctrl.GetSnapshot());
+            CapturedFrameData raw = await host.CaptureRawFrameAsync(ct).ConfigureAwait(false);
+            CapturedFrameData enriched = EnrichWithPoses(raw, in snap);
+            frames.Add(enriched);
+
+            if (savePngs && savedPaths is not null && resolvedDir is not null)
+            {
+                byte[]? pngBytes = enriched.PngBytes;
+                if (pngBytes is null)
+                {
+                    pngBytes = await host.CapturePngAsync(ct).ConfigureAwait(false);
+                }
+                string filePath = Path.Combine(resolvedDir, $"frame-{i:D4}.png");
+                await File.WriteAllBytesAsync(filePath, pngBytes, ct).ConfigureAwait(false);
+                savedPaths.Add(filePath);
+            }
+
+            if (i + 1 < count && interval > 1)
+            {
+                await Task.Delay(Math.Max(1, (interval - 1) * 8), ct).ConfigureAwait(false);
+            }
+        }
+
+        return CaptureBurstAnalyzer.Analyze(frames, roi, spikeMadThreshold: spikeMadThreshold, savedPngPaths: savedPaths);
+    }
+
+    public static CapturedFrameData EnrichWithPoses(in CapturedFrameData raw, in MonocleSnapshot snap)
+    {
+        ulong ts = raw.TimestampUs != 0 ? raw.TimestampUs : MonocleSharedMemory.GetMonotonicMicroseconds();
+        bool hasPoses = raw.HmdPose.Connected || raw.LeftHandPose.Connected || raw.RightHandPose.Connected;
+        return hasPoses
+            ? raw with { TimestampUs = ts }
+            : raw with
+            {
+                TimestampUs = ts,
+                HmdPose = snap.HmdPose,
+                LeftHandPose = snap.LeftHandPose,
+                RightHandPose = snap.RightHandPose,
+            };
+    }
 }
 
 /// <summary>
@@ -30,6 +114,7 @@ public sealed class HeadlessMonocleAutomationHost : IMonocleAutomationHost
     private readonly MonocleSharedMemory? _sharedMemory;
     private readonly IMonocleFrameCapture? _frameCapture;
     private readonly string? _vrPathregOverride;
+    private readonly SceneInputProbeTracker? _sceneInputProbe;
     private readonly object _stateLock = new();
     private bool _shutdownRequested;
 
@@ -37,12 +122,14 @@ public sealed class HeadlessMonocleAutomationHost : IMonocleAutomationHost
         MonocleInputController controller,
         MonocleSharedMemory? sharedMemory = null,
         IMonocleFrameCapture? frameCapture = null,
-        string? vrPathregOverride = null)
+        string? vrPathregOverride = null,
+        SceneInputProbeTracker? sceneInputProbe = null)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _sharedMemory = sharedMemory;
         _frameCapture = frameCapture;
         _vrPathregOverride = vrPathregOverride;
+        _sceneInputProbe = sceneInputProbe;
     }
 
     public bool ShutdownRequested => Volatile.Read(ref _shutdownRequested);
@@ -80,6 +167,18 @@ public sealed class HeadlessMonocleAutomationHost : IMonocleAutomationHost
         }
         return _frameCapture.CapturePngAsync(cancellationToken);
     }
+
+    public Task<CapturedFrameData> CaptureRawFrameAsync(CancellationToken cancellationToken = default)
+    {
+        if (_frameCapture is null)
+        {
+            throw new InvalidOperationException("No IMonocleFrameCapture provider is configured on this host.");
+        }
+        return _frameCapture.CaptureRawFrameAsync(cancellationToken);
+    }
+
+    public SceneInputProbeSnapshot GetSceneInputState(bool reset = false) =>
+        _sceneInputProbe?.GetSnapshot(reset) ?? SceneInputProbeSnapshot.Inactive;
 
     public void RequestShutdown() => Volatile.Write(ref _shutdownRequested, true);
 }
@@ -277,6 +376,9 @@ public sealed class MonocleAutomationServer : IDisposable
             "monocle.getHaptics" => HandleGetHaptics(paramsElem),
             "monocle.waitHaptic" => await HandleWaitHapticAsync(paramsElem, ct).ConfigureAwait(false),
             "monocle.capturePng" => await HandleCapturePngAsync(paramsElem, ct).ConfigureAwait(false),
+            "monocle.captureBurst" => await HandleCaptureBurstAsync(paramsElem, ct).ConfigureAwait(false),
+            "monocle.playTrajectory" => await HandlePlayTrajectoryAsync(paramsElem, ct).ConfigureAwait(false),
+            "monocle.getSceneInputState" => HandleGetSceneInputState(paramsElem),
             "monocle.recordStart" => HandleRecordStart(paramsElem),
             "monocle.recordStop" => HandleRecordStop(paramsElem),
             "monocle.replay" => await HandleReplayAsync(paramsElem, ct).ConfigureAwait(false),
@@ -354,16 +456,44 @@ public sealed class MonocleAutomationServer : IDisposable
 
     private JsonNode HandleSetMode(JsonElement? p)
     {
-        string modeRaw = GetRequiredString(p, "mode");
-        if (!TryParseMode(modeRaw, out InteractionMode mode))
+        string? modeRaw = TryGetOptionalString(p, "mode");
+        string? runModeRaw = TryGetOptionalString(p, "runMode");
+        if (string.IsNullOrWhiteSpace(modeRaw) && string.IsNullOrWhiteSpace(runModeRaw))
         {
-            throw new RpcMethodException(-32602, $"Unknown interaction mode: '{modeRaw}'. Expected fps, roam, or pointer.");
+            throw new RpcMethodException(-32602, "Missing required string parameter 'mode' (or 'runMode').");
+        }
+
+        InteractionMode? mode = null;
+        if (!string.IsNullOrWhiteSpace(modeRaw))
+        {
+            if (!TryParseMode(modeRaw, out InteractionMode parsed))
+            {
+                throw new RpcMethodException(-32602, $"Unknown interaction mode: '{modeRaw}'. Expected fps, roam, or pointer.");
+            }
+            mode = parsed;
+        }
+
+        MonocleRunMode? runMode = null;
+        if (!string.IsNullOrWhiteSpace(runModeRaw))
+        {
+            if (!TryParseRunMode(runModeRaw, out MonocleRunMode parsedRun))
+            {
+                throw new RpcMethodException(-32602, $"Unknown runMode: '{runModeRaw}'. Expected test or experience.");
+            }
+            runMode = parsedRun;
         }
 
         HandSide? hand = TryGetOptionalHand(p, "activeHand") ?? TryGetOptionalHand(p, "hand");
         MonocleSnapshot snap = _host.ExecuteOnState(ctrl =>
         {
-            ctrl.SetMode(mode);
+            if (runMode.HasValue)
+            {
+                ctrl.SetRunMode(runMode.Value);
+            }
+            if (mode.HasValue)
+            {
+                ctrl.SetMode(mode.Value);
+            }
             if (hand.HasValue)
             {
                 ctrl.SetActiveHand(hand.Value);
@@ -374,6 +504,7 @@ public sealed class MonocleAutomationServer : IDisposable
         return new JsonObject
         {
             ["mode"] = FormatMode(snap.Mode),
+            ["runMode"] = FormatRunMode(snap.RunMode),
             ["activeHand"] = FormatHand(snap.ActiveHand),
         };
     }
@@ -843,6 +974,178 @@ public sealed class MonocleAutomationServer : IDisposable
         return result;
     }
 
+    private async Task<JsonNode> HandleCaptureBurstAsync(JsonElement? p, CancellationToken ct)
+    {
+        int frameCount = Math.Clamp(GetOptionalInt(p, "frameCount", 10), 1, 300);
+        int intervalFrames = Math.Clamp(GetOptionalInt(p, "intervalFrames", 1), 1, 60);
+        PixelRect? roi = ParseOptionalPixelRect(p, "roi");
+        bool savePngs = GetOptionalBool(p, "savePngs", false);
+        string? outputDir = TryGetOptionalString(p, "outputDir");
+        double? spikeThreshold = TryGetOptionalDouble(p, "spikeThreshold");
+
+        CaptureBurstResult burst = await _host.CaptureBurstAsync(
+            frameCount,
+            intervalFrames,
+            roi,
+            savePngs,
+            outputDir,
+            spikeThreshold,
+            ct).ConfigureAwait(false);
+
+        return SerializeCaptureBurst(burst);
+    }
+
+    private async Task<JsonNode> HandlePlayTrajectoryAsync(JsonElement? p, CancellationToken ct)
+    {
+        if (!p.HasValue || p.Value.ValueKind != JsonValueKind.Object ||
+            !p.Value.TryGetProperty("keyframes", out JsonElement kfArray) ||
+            kfArray.ValueKind != JsonValueKind.Array ||
+            kfArray.GetArrayLength() == 0)
+        {
+            throw new RpcMethodException(-32602, "monocle.playTrajectory requires a non-empty 'keyframes' array.");
+        }
+
+        var keyframes = new List<TrajectoryKeyframe>(kfArray.GetArrayLength());
+        foreach (JsonElement item in kfArray.EnumerateArray())
+        {
+            keyframes.Add(ParseTrajectoryKeyframe(item));
+        }
+
+        try
+        {
+            TrajectoryPlayer.ValidateMonotonic(keyframes);
+        }
+        catch (Exception ex) when (ex is ArgumentException or ArgumentOutOfRangeException)
+        {
+            throw new RpcMethodException(-32602, ex.Message);
+        }
+
+        float fps = Math.Clamp(GetOptionalFloat(p, "fps", 90f), 1f, 360f);
+        bool realTime = GetOptionalBool(p, "realTime", false);
+        bool captureBurst = GetOptionalBool(p, "captureBurst", false);
+        PixelRect? roi = ParseOptionalPixelRect(p, "roi");
+        bool savePngs = GetOptionalBool(p, "savePngs", false);
+        string? outputDir = TryGetOptionalString(p, "outputDir");
+        double? spikeThreshold = TryGetOptionalDouble(p, "spikeThreshold");
+
+        IReadOnlyList<double> sampleTimes = TrajectoryPlayer.BuildSampleTimes(keyframes, fps);
+        float dt = 1f / fps;
+        int stepDelayMs = realTime ? Math.Max(1, (int)MathF.Round(dt * 1000f)) : 0;
+
+        List<CapturedFrameData>? capturedFrames = captureBurst ? new List<CapturedFrameData>(sampleTimes.Count) : null;
+        List<string?>? savedPngPaths = (captureBurst && savePngs) ? new List<string?>(sampleTimes.Count) : null;
+        string? resolvedDir = null;
+        if (captureBurst && savePngs)
+        {
+            resolvedDir = string.IsNullOrWhiteSpace(outputDir)
+                ? Path.Combine(Path.GetTempPath(), $"monocle-traj-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}"[..36])
+                : Path.GetFullPath(outputDir);
+            Directory.CreateDirectory(resolvedDir);
+        }
+
+        MonocleSnapshot lastSnap = default;
+        for (int i = 0; i < sampleTimes.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            TrajectorySample sample = TrajectoryPlayer.EvaluateAt(keyframes, sampleTimes[i]);
+            float stepDt = i == 0 ? dt : Math.Clamp((float)(sampleTimes[i] - sampleTimes[i - 1]), 1e-4f, 0.25f);
+
+            lastSnap = _host.ExecuteOnState(ctrl =>
+            {
+                if (sample.HmdPose.HasValue)
+                {
+                    TrajectoryHmdKeyframe hmd = sample.HmdPose.Value;
+                    if (hmd.Rotation.HasValue)
+                    {
+                        ctrl.SetHmdPose(hmd.Position, hmd.Rotation.Value);
+                    }
+                    else
+                    {
+                        ctrl.SetHmdPose(hmd.Position, hmd.YawDegrees, hmd.PitchDegrees, hmd.RollDegrees);
+                    }
+                }
+                if (sample.LeftHandPose.HasValue)
+                {
+                    ctrl.SetHandPoseOverride(HandSide.Left, sample.LeftHandPose.Value);
+                }
+                if (sample.RightHandPose.HasValue)
+                {
+                    ctrl.SetHandPoseOverride(HandSide.Right, sample.RightHandPose.Value);
+                }
+                if (sample.AimWorld.HasValue)
+                {
+                    ctrl.AimWorldPoint(sample.AimWorld.Value, sample.AimHand);
+                }
+                if (sample.LeftInput.HasValue)
+                {
+                    ctrl.SetHandInput(HandSide.Left, sample.LeftInput.Value);
+                }
+                if (sample.RightInput.HasValue)
+                {
+                    ctrl.SetHandInput(HandSide.Right, sample.RightInput.Value);
+                }
+
+                return ctrl.Step(stepDt, KeyMoveState.Empty);
+            });
+
+            Interlocked.Increment(ref _stepFrameCount);
+            _host.OnFrameStepped(lastSnap, stepDt);
+
+            if (captureBurst && capturedFrames is not null)
+            {
+                CapturedFrameData raw = await _host.CaptureRawFrameAsync(ct).ConfigureAwait(false);
+                CapturedFrameData enriched = CaptureBurstHelper.EnrichWithPoses(raw, in lastSnap);
+                capturedFrames.Add(enriched);
+
+                if (savePngs && savedPngPaths is not null && resolvedDir is not null)
+                {
+                    byte[]? pngBytes = enriched.PngBytes;
+                    if (pngBytes is null)
+                    {
+                        pngBytes = await _host.CapturePngAsync(ct).ConfigureAwait(false);
+                    }
+                    string filePath = Path.Combine(resolvedDir, $"traj-{i:D4}.png");
+                    await File.WriteAllBytesAsync(filePath, pngBytes, ct).ConfigureAwait(false);
+                    savedPngPaths.Add(filePath);
+                }
+            }
+
+            if (stepDelayMs > 0 && i + 1 < sampleTimes.Count)
+            {
+                await Task.Delay(stepDelayMs, ct).ConfigureAwait(false);
+            }
+        }
+
+        MonocleTelemetrySnapshot telemetry = _host.GetTelemetry();
+        double duration = keyframes[^1].TimeSeconds - keyframes[0].TimeSeconds;
+        var result = new JsonObject
+        {
+            ["framesExecuted"] = sampleTimes.Count,
+            ["durationSeconds"] = duration,
+            ["fps"] = fps,
+            ["state"] = SerializeState(lastSnap, telemetry, GetCompositeFrameIndex(telemetry), _host.VrPathregOverride),
+        };
+
+        if (captureBurst && capturedFrames is not null)
+        {
+            CaptureBurstResult burst = CaptureBurstAnalyzer.Analyze(
+                capturedFrames,
+                roi,
+                spikeMadThreshold: spikeThreshold,
+                savedPngPaths: savedPngPaths);
+            result["burst"] = SerializeCaptureBurst(burst);
+        }
+
+        return result;
+    }
+
+    private JsonNode HandleGetSceneInputState(JsonElement? p)
+    {
+        bool reset = GetOptionalBool(p, "reset", false);
+        SceneInputProbeSnapshot snap = _host.GetSceneInputState(reset);
+        return SerializeSceneInputState(snap);
+    }
+
     private JsonNode HandleRecordStart(JsonElement? p)
     {
         string? path = TryGetOptionalString(p, "path");
@@ -1087,6 +1390,7 @@ public sealed class MonocleAutomationServer : IDisposable
         return new JsonObject
         {
             ["mode"] = FormatMode(snap.Mode),
+            ["runMode"] = FormatRunMode(snap.RunMode),
             ["activeHand"] = FormatHand(snap.ActiveHand),
             ["isCursorCaptured"] = snap.IsCursorCaptured,
             ["shouldHideSystemCursor"] = snap.ShouldHideSystemCursor,
@@ -1177,6 +1481,242 @@ public sealed class MonocleAutomationServer : IDisposable
         ["frequencyHz"] = ev.FrequencyHz,
         ["amplitude"] = ev.Amplitude,
     };
+
+    private static JsonObject SerializeCaptureBurst(CaptureBurstResult burst)
+    {
+        var spikes = new JsonArray();
+        foreach (int idx in burst.SpikeFrameIndices)
+        {
+            spikes.Add(idx);
+        }
+
+        var framesArr = new JsonArray();
+        foreach (CaptureBurstFrameTelemetry f in burst.Frames)
+        {
+            var fObj = new JsonObject
+            {
+                ["frameIndex"] = f.FrameIndex,
+                ["timestampUs"] = f.TimestampUs,
+                ["meanLuma"] = f.MeanLuma,
+                ["interFrameMad"] = f.InterFrameMad,
+                ["isBlackFrame"] = f.IsBlackFrame,
+                ["isSpikeFrame"] = f.IsSpikeFrame,
+                ["roiBorderAlphaNonZeroCount"] = f.RoiBorderAlphaNonZeroCount,
+                ["hmdPose"] = SerializePose(f.HmdPose),
+                ["leftHandPose"] = SerializePose(f.LeftHandPose),
+                ["rightHandPose"] = SerializePose(f.RightHandPose),
+            };
+            if (!string.IsNullOrEmpty(f.SavedPngPath))
+            {
+                fObj["savedPngPath"] = f.SavedPngPath;
+            }
+            framesArr.Add(fObj);
+        }
+
+        return new JsonObject
+        {
+            ["framesCaptured"] = burst.FramesCaptured,
+            ["blackFrameCount"] = burst.BlackFrameCount,
+            ["maxInterFrameMad"] = burst.MaxInterFrameMad,
+            ["p95InterFrameMad"] = burst.P95InterFrameMad,
+            ["spikeFrameIndices"] = spikes,
+            ["roiBorderAlphaNonZeroCount"] = burst.RoiBorderAlphaNonZeroCount,
+            ["frames"] = framesArr,
+        };
+    }
+
+    private static JsonObject SerializeSceneInputState(SceneInputProbeSnapshot snap) => new()
+    {
+        ["isActive"] = snap.IsActive,
+        ["sampleCount"] = snap.SampleCount,
+        ["lastUpdateTimestampUs"] = snap.LastUpdateTimestampUs,
+        ["left"] = new JsonObject
+        {
+            ["current"] = SerializeSceneHandSample(snap.LeftCurrent),
+            ["delta"] = SerializeSceneHandDelta(snap.LeftDelta),
+        },
+        ["right"] = new JsonObject
+        {
+            ["current"] = SerializeSceneHandSample(snap.RightCurrent),
+            ["delta"] = SerializeSceneHandDelta(snap.RightDelta),
+        },
+    };
+
+    private static JsonObject SerializeSceneHandSample(SceneHandInputSample s) => new()
+    {
+        ["triggerPull"] = s.TriggerPull,
+        ["triggerClick"] = s.TriggerClick,
+        ["triggerTouch"] = s.TriggerTouch,
+        ["gripPull"] = s.GripPull,
+        ["gripClick"] = s.GripClick,
+        ["gripTouch"] = s.GripTouch,
+        ["joystickX"] = s.JoystickX,
+        ["joystickY"] = s.JoystickY,
+        ["joystickClick"] = s.JoystickClick,
+        ["joystickTouch"] = s.JoystickTouch,
+        ["primaryClick"] = s.PrimaryClick,
+        ["primaryTouch"] = s.PrimaryTouch,
+        ["secondaryClick"] = s.SecondaryClick,
+        ["secondaryTouch"] = s.SecondaryTouch,
+        ["menuClick"] = s.MenuClick,
+        ["systemClick"] = s.SystemClick,
+        ["thumbRestTouch"] = s.ThumbRestTouch,
+        ["fingerCurls"] = new JsonArray(s.ThumbCurl, s.IndexCurl, s.MiddleCurl, s.RingCurl, s.PinkyCurl),
+    };
+
+    private static JsonObject SerializeSceneHandDelta(SceneHandDeltaSummary d) => new()
+    {
+        ["maxTriggerPullDelta"] = d.MaxTriggerPullDelta,
+        ["maxGripPullDelta"] = d.MaxGripPullDelta,
+        ["maxJoystickDelta"] = d.MaxJoystickDelta,
+        ["maxFingerCurlDelta"] = d.MaxFingerCurlDelta,
+        ["maxDelta"] = d.MaxDelta,
+        ["booleanTransitions"] = d.BooleanTransitions,
+        ["anyActivity"] = d.AnyActivity,
+    };
+
+    private static PixelRect? ParseOptionalPixelRect(JsonElement? p, string propName)
+    {
+        if (!p.HasValue || p.Value.ValueKind != JsonValueKind.Object ||
+            !p.Value.TryGetProperty(propName, out JsonElement elem) ||
+            elem.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (elem.ValueKind == JsonValueKind.Array && elem.GetArrayLength() == 4)
+        {
+            return new PixelRect(elem[0].GetInt32(), elem[1].GetInt32(), elem[2].GetInt32(), elem[3].GetInt32());
+        }
+
+        if (elem.ValueKind == JsonValueKind.Object)
+        {
+            return new PixelRect(
+                GetOptionalInt(elem, "x", 0),
+                GetOptionalInt(elem, "y", 0),
+                GetOptionalInt(elem, "width", 0),
+                GetOptionalInt(elem, "height", 0));
+        }
+
+        throw new RpcMethodException(-32602, $"Invalid '{propName}' ROI specification. Expected {{x, y, width, height}} or [x, y, width, height].");
+    }
+
+    private static TrajectoryKeyframe ParseTrajectoryKeyframe(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object)
+        {
+            throw new RpcMethodException(-32602, "Each trajectory keyframe must be a JSON object.");
+        }
+
+        double timeSec = TryGetOptionalDouble(item, "timeSeconds")
+            ?? TryGetOptionalDouble(item, "time")
+            ?? TryGetOptionalDouble(item, "t")
+            ?? throw new RpcMethodException(-32602, "Trajectory keyframe missing numeric 'timeSeconds' (or 'time'/'t').");
+
+        TrajectoryHmdKeyframe? hmd = null;
+        if (item.TryGetProperty("hmdPose", out JsonElement hmdElem) && hmdElem.ValueKind == JsonValueKind.Object)
+        {
+            Vector3 pos = ParseVector3Param(hmdElem, "position", requireIfFlatMissing: true);
+            Quaternion? rot = hmdElem.TryGetProperty("rotation", out JsonElement rotArr) &&
+                              rotArr.ValueKind == JsonValueKind.Array && rotArr.GetArrayLength() == 4
+                ? new Quaternion(rotArr[0].GetSingle(), rotArr[1].GetSingle(), rotArr[2].GetSingle(), rotArr[3].GetSingle())
+                : null;
+            hmd = new TrajectoryHmdKeyframe(
+                Position: pos,
+                YawDegrees: GetOptionalFloat(hmdElem, "yawDegrees", 0f),
+                PitchDegrees: GetOptionalFloat(hmdElem, "pitchDegrees", 0f),
+                RollDegrees: GetOptionalFloat(hmdElem, "rollDegrees", 0f),
+                Rotation: rot);
+        }
+
+        Pose? leftHand = ParseOptionalPoseObject(item, "leftHandPose");
+        Pose? rightHand = ParseOptionalPoseObject(item, "rightHandPose");
+
+        Vector3? aimWorld = null;
+        if (item.TryGetProperty("aimWorld", out JsonElement aimElem) && aimElem.ValueKind == JsonValueKind.Array && aimElem.GetArrayLength() == 3)
+        {
+            aimWorld = new Vector3(aimElem[0].GetSingle(), aimElem[1].GetSingle(), aimElem[2].GetSingle());
+        }
+        HandSide? aimHand = TryGetOptionalHand(item, "aimHand");
+
+        ControllerInputState? leftInput = ParseOptionalInputObject(item, "leftInput");
+        ControllerInputState? rightInput = ParseOptionalInputObject(item, "rightInput");
+
+        return new TrajectoryKeyframe(
+            TimeSeconds: timeSec,
+            HmdPose: hmd,
+            LeftHandPose: leftHand,
+            RightHandPose: rightHand,
+            AimWorld: aimWorld,
+            AimHand: aimHand,
+            LeftInput: leftInput,
+            RightInput: rightInput);
+    }
+
+    private static Pose? ParseOptionalPoseObject(JsonElement parent, string propName)
+    {
+        if (!parent.TryGetProperty(propName, out JsonElement elem) || elem.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        Vector3 pos = ParseVector3Param(elem, "position", requireIfFlatMissing: true);
+        Quaternion rot = ParseQuaternionParam(elem, "rotation", Quaternion.Identity);
+        bool connected = GetOptionalBool(elem, "connected", true);
+        return new Pose(pos, Quaternion.Normalize(rot), connected);
+    }
+
+    private static ControllerInputState? ParseOptionalInputObject(JsonElement parent, string propName)
+    {
+        if (!parent.TryGetProperty(propName, out JsonElement elem) || elem.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        float trigger = GetOptionalFloat(elem, "trigger", 0f);
+        float grip = GetOptionalFloat(elem, "grip", 0f);
+        float jx = GetOptionalFloat(elem, "joystickX", 0f);
+        float jy = GetOptionalFloat(elem, "joystickY", 0f);
+        bool sys = GetOptionalBool(elem, "systemClick", false);
+        bool menu = GetOptionalBool(elem, "menuClick", false);
+        bool pri = GetOptionalBool(elem, "primaryClick", false);
+        bool sec = GetOptionalBool(elem, "secondaryClick", false);
+        bool jc = GetOptionalBool(elem, "joystickClick", false);
+        bool tc = TryGetOptionalBool(elem, "triggerClick") ?? (trigger >= 0.9f);
+        bool gc = TryGetOptionalBool(elem, "gripClick") ?? (grip >= 0.9f);
+        bool tr = GetOptionalBool(elem, "thumbRestTouch", false);
+        bool tt = TryGetOptionalBool(elem, "triggerTouch") ?? (trigger > 0.05f);
+        bool gt = TryGetOptionalBool(elem, "gripTouch") ?? (grip > 0.05f);
+        bool pt = TryGetOptionalBool(elem, "primaryTouch") ?? pri;
+        bool st = TryGetOptionalBool(elem, "secondaryTouch") ?? sec;
+        bool jt = TryGetOptionalBool(elem, "joystickTouch") ?? (jc || MathF.Abs(jx) > 0.05f || MathF.Abs(jy) > 0.05f);
+
+        FingerCurls curls = FingerCurls.Automatic;
+        if (elem.TryGetProperty("fingerCurls", out JsonElement ce) && ce.ValueKind == JsonValueKind.Array && ce.GetArrayLength() == 5)
+        {
+            curls = new FingerCurls(
+                Math.Clamp(ce[0].GetSingle(), 0f, 1f),
+                Math.Clamp(ce[1].GetSingle(), 0f, 1f),
+                Math.Clamp(ce[2].GetSingle(), 0f, 1f),
+                Math.Clamp(ce[3].GetSingle(), 0f, 1f),
+                Math.Clamp(ce[4].GetSingle(), 0f, 1f),
+                Explicit: true);
+        }
+
+        return new ControllerInputState(
+            trigger, grip, jx, jy, sys, menu, pri, sec, jc, tc, gc, tr, tt, gt, pt, st, jt, curls);
+    }
+
+    private static double? TryGetOptionalDouble(JsonElement? p, string name)
+    {
+        if (p.HasValue && p.Value.ValueKind == JsonValueKind.Object &&
+            p.Value.TryGetProperty(name, out JsonElement elem) &&
+            elem.ValueKind == JsonValueKind.Number)
+        {
+            return elem.GetDouble();
+        }
+        return null;
+    }
 
     private static KeyMoveState ParseKeyMoveState(JsonElement? p)
     {
@@ -1410,7 +1950,24 @@ public sealed class MonocleAutomationServer : IDisposable
         _ => throw new RpcMethodException(-32602, $"Unknown controller button: '{name}'."),
     };
 
+    private static bool TryParseRunMode(string raw, out MonocleRunMode mode)
+    {
+        if (raw.Equals("test", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = MonocleRunMode.Test;
+            return true;
+        }
+        if (raw.Equals("experience", StringComparison.OrdinalIgnoreCase))
+        {
+            mode = MonocleRunMode.Experience;
+            return true;
+        }
+        mode = default;
+        return false;
+    }
+
     private static string FormatMode(InteractionMode mode) => mode == InteractionMode.Pointer ? "pointer" : "fps";
+    private static string FormatRunMode(MonocleRunMode mode) => mode == MonocleRunMode.Test ? "test" : "experience";
     private static string FormatHand(HandSide hand) => hand == HandSide.Left ? "left" : "right";
 
     public void Dispose()

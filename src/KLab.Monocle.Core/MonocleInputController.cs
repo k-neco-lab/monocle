@@ -107,6 +107,7 @@ public sealed class MonocleInputController
     private readonly DisplayConfig _displayConfig;
     private MonocleInputOptions _options;
 
+    private MonocleRunMode _runMode;
     private InteractionMode _mode = InteractionMode.Fps;
     private HandSide _activeHand = HandSide.Right;
     private bool _isDriverConnected;
@@ -189,6 +190,7 @@ public sealed class MonocleInputController
 
     private Pose? _leftPoseOverride;
     private Pose? _rightPoseOverride;
+    private Quaternion? _hmdRotationOverride;
 
     private bool _hasPrevPoses;
     private Pose _prevHmdPose;
@@ -204,10 +206,12 @@ public sealed class MonocleInputController
     public MonocleInputController(
         DisplayConfig? displayConfig = null,
         MonocleInputOptions? options = null,
-        MonocleBindingsConfig? bindings = null)
+        MonocleBindingsConfig? bindings = null,
+        MonocleRunMode runMode = MonocleRunMode.Experience)
     {
         _displayConfig = displayConfig ?? DisplayConfig.DefaultWidescreen;
         _options = options ?? (bindings is not null ? MonocleInputOptions.FromBindings(bindings) : new MonocleInputOptions());
+        _runMode = runMode;
         _hmdPosition = _options.DefaultHmdPosition;
         _standBaseHeightMeters = Math.Clamp(_hmdPosition.Y, 0.2f, 4.5f);
         _focusDistanceMeters = _options.DefaultFocusDistanceMeters;
@@ -218,6 +222,9 @@ public sealed class MonocleInputController
 
     public DisplayConfig DisplayConfig => _displayConfig;
     public MonocleInputOptions Options => _options;
+    public MonocleRunMode RunMode => _runMode;
+    public bool ShouldEnablePhysicalMouseHook => _runMode == MonocleRunMode.Experience;
+    public bool AllowsUnrestrictedTestControl => _runMode == MonocleRunMode.Test;
     public InteractionMode Mode => _mode;
     public HandSide ActiveHand => _activeHand;
     public HandSide OffHand => _activeHand == HandSide.Right ? HandSide.Left : HandSide.Right;
@@ -241,6 +248,7 @@ public sealed class MonocleInputController
         _cursorCaptured;
     public bool IsInputCaptureActive => _windowFocused || IsSceneCompanionCaptured || IsInjectedOverlayBackgroundCaptured;
     public bool ShouldUsePhysicalRawMouse =>
+        _runMode == MonocleRunMode.Experience &&
         _isDriverConnected &&
         IsInputCaptureActive &&
         _cursorCaptured &&
@@ -282,9 +290,26 @@ public sealed class MonocleInputController
     public bool IsSystemClickActive => _systemPulseRemaining > 0f;
 
     public bool ShouldHideSystemCursor =>
+        _runMode == MonocleRunMode.Experience &&
         IsInputCaptureActive &&
         _mode != InteractionMode.Menu &&
         ((_isDriverConnected && _cursorCaptured) || _launchCapturePending);
+
+    public void SetRunMode(MonocleRunMode mode)
+    {
+        if (_runMode == mode)
+        {
+            return;
+        }
+
+        _runMode = mode;
+        if (mode == MonocleRunMode.Test)
+        {
+            _cursorCaptured = false;
+            _injectedOverlayBackgroundCaptureLocked = false;
+            _launchCapturePending = false;
+        }
+    }
 
     public void SetDriverConnected(bool connected)
     {
@@ -784,6 +809,51 @@ public sealed class MonocleInputController
         _yawDegrees = NormalizeYaw(yawDegrees);
         _pitchDegrees = Math.Clamp(pitchDegrees, -_options.MaxPitchDegrees, _options.MaxPitchDegrees);
         _rollDegrees = Math.Clamp(rollDegrees, -180f, 180f);
+        _hmdRotationOverride = null;
+    }
+
+    public void SetHmdPose(Vector3 position, Quaternion rotation)
+    {
+        _hmdPosition = position;
+        _standBaseHeightMeters = Math.Clamp(position.Y - _postureOffsetMeters, 0.2f, 4.5f);
+        _hmdRotationOverride = Quaternion.Normalize(rotation);
+    }
+
+    public void SetHandAttitude(HandSide hand, HandAttitudeOffset attitude)
+    {
+        var clamped = new HandAttitudeOffset(
+            RollDegrees: Math.Clamp(attitude.RollDegrees, -180f, 180f),
+            PitchDegrees: Math.Clamp(attitude.PitchDegrees, -_options.MaxWristPitchDegrees, _options.MaxWristPitchDegrees),
+            YawDegrees: Math.Clamp(attitude.YawDegrees, -_options.MaxWristYawDegrees, _options.MaxWristYawDegrees));
+        if (hand == HandSide.Left)
+        {
+            _leftAttitude = clamped;
+            _leftAttitudeReturning = false;
+        }
+        else
+        {
+            _rightAttitude = clamped;
+            _rightAttitudeReturning = false;
+        }
+        ClearPoseOverride(hand);
+        NotifyHandActivity();
+    }
+
+    public void ApplyTestBenchPreset(HandSide hand, string presetName)
+    {
+        switch (presetName.Trim().ToLowerInvariant())
+        {
+            case "watch_check":
+            case "watch":
+                float yawSign = hand == HandSide.Left ? 1f : -1f;
+                SetHandAttitude(hand, new HandAttitudeOffset(RollDegrees: -72f * yawSign, PitchDegrees: 28f, YawDegrees: 35f * yawSign));
+                break;
+            case "neutral":
+            case "reset":
+            default:
+                ResetHandAttitude(hand);
+                break;
+        }
     }
 
     public void SetHandPoseOverride(HandSide hand, Pose? worldPose)
@@ -1212,6 +1282,7 @@ public sealed class MonocleInputController
         _prevGamepadGuidePressed = false;
         _leftPoseOverride = null;
         _rightPoseOverride = null;
+        _hmdRotationOverride = null;
         _hasPrevPoses = false;
         _hmdLinVel = Vector3.Zero;
         _hmdAngVel = Vector3.Zero;
@@ -1674,7 +1745,8 @@ public sealed class MonocleInputController
             AimModeBlend: AimModeBlend,
             IsMouseStickHeld: _mouseStickHeld,
             IsWristRotateHeld: _wristRotateHeld,
-            ShowControllerOverlay: _options.ShowControllerOverlay);
+            ShowControllerOverlay: _options.ShowControllerOverlay,
+            RunMode: _runMode);
     }
 
     private ControllerInputState BuildEffectiveHandInput(HandSide hand)
@@ -1756,16 +1828,19 @@ public sealed class MonocleInputController
             }
         }
 
-        triggerClick = triggerClick || trigger >= 0.9f;
-        triggerTouch = triggerTouch || trigger > 0.05f;
-        gripClick = gripClick || grip >= 0.9f;
-        gripTouch = gripTouch || grip > 0.05f;
-        primaryTouch = primaryTouch || primaryClick;
-        secondaryTouch = secondaryTouch || secondaryClick;
-        joystickTouch = joystickTouch || joystickClick || MathF.Abs(joyX) > 0.01f || MathF.Abs(joyY) > 0.01f;
+        if (_runMode == MonocleRunMode.Experience)
+        {
+            triggerClick = triggerClick || trigger >= 0.9f;
+            triggerTouch = triggerTouch || trigger > 0.05f;
+            gripClick = gripClick || grip >= 0.9f;
+            gripTouch = gripTouch || grip > 0.05f;
+            primaryTouch = primaryTouch || primaryClick;
+            secondaryTouch = secondaryTouch || secondaryClick;
+            joystickTouch = joystickTouch || joystickClick || MathF.Abs(joyX) > 0.01f || MathF.Abs(joyY) > 0.01f;
+        }
 
         FingerCurls curls = manual.FingerCurls;
-        if (!curls.Explicit && _swayBlend > 0.01f && trigger < 0.05f && grip < 0.05f)
+        if (_runMode == MonocleRunMode.Experience && !curls.Explicit && _swayBlend > 0.01f && trigger < 0.05f && grip < 0.05f)
         {
             float s = SmoothStep(0f, 1f, _swayBlend);
             float phase = hand == HandSide.Left ? 0f : 1.45f;
@@ -1879,7 +1954,7 @@ public sealed class MonocleInputController
 
     private Pose BuildHmdPose(bool includeVelocity)
     {
-        Quaternion hmdRot = MonocleProjection.CreateRotationFromYawPitch(_yawDegrees, _pitchDegrees, _rollDegrees);
+        Quaternion hmdRot = _hmdRotationOverride ?? MonocleProjection.CreateRotationFromYawPitch(_yawDegrees, _pitchDegrees, _rollDegrees);
         return includeVelocity
             ? new Pose(_hmdPosition, hmdRot, true, _hmdLinVel, _hmdAngVel, true)
             : new Pose(_hmdPosition, hmdRot, true);

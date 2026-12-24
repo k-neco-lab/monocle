@@ -132,11 +132,22 @@ internal static class MonocleRpcCli
 
             case "set-mode":
             {
-                string mode = parsed.GetRequiredString("mode", 0);
-                var p = new JsonObject { ["mode"] = mode };
+                var p = new JsonObject();
+                if (parsed.TryGetString("mode", 0) is string mode)
+                {
+                    p["mode"] = mode;
+                }
                 if (parsed.TryGetString("hand", 1) is string hand)
                 {
                     p["activeHand"] = hand;
+                }
+                if (parsed.TryGetString("run-mode") is string runMode)
+                {
+                    p["runMode"] = runMode;
+                }
+                if (p.Count == 0)
+                {
+                    throw new ArgumentException("set-mode requires --mode <fps|pointer> and/or --run-mode <test|experience>.");
                 }
                 return ("monocle.setMode", p);
             }
@@ -220,6 +231,12 @@ internal static class MonocleRpcCli
                 if (parsed.TryGetBool("joystick-click") is bool jc) p["joystickClick"] = jc;
                 if (parsed.TryGetBool("trigger-click") is bool tc) p["triggerClick"] = tc;
                 if (parsed.TryGetBool("grip-click") is bool gc) p["gripClick"] = gc;
+                if (parsed.TryGetBool("trigger-touch") is bool tt) p["triggerTouch"] = tt;
+                if (parsed.TryGetBool("grip-touch") is bool gt) p["gripTouch"] = gt;
+                if (parsed.TryGetBool("primary-touch") is bool pt) p["primaryTouch"] = pt;
+                if (parsed.TryGetBool("secondary-touch") is bool st) p["secondaryTouch"] = st;
+                if (parsed.TryGetBool("joystick-touch") is bool jt) p["joystickTouch"] = jt;
+                if (parsed.TryGetBool("thumbrest-touch") is bool trt) p["thumbRestTouch"] = trt;
                 if (parsed.TryGetString("curls") is string curlsStr)
                 {
                     if (curlsStr.Equals("auto", StringComparison.OrdinalIgnoreCase))
@@ -314,6 +331,53 @@ internal static class MonocleRpcCli
                 }
                 p["includeBase64"] = parsed.GetFlag("base64") || string.IsNullOrWhiteSpace(outPath);
                 return ("monocle.capturePng", p);
+            }
+
+            case "capture-burst":
+            {
+                var p = new JsonObject
+                {
+                    ["frameCount"] = parsed.TryGetString("frames") is not null
+                        ? parsed.GetInt("frames", -1, 10)
+                        : parsed.GetInt("count", 0, 10),
+                    ["intervalFrames"] = parsed.TryGetString("interval-frames") is not null
+                        ? parsed.GetInt("interval-frames", -1, 1)
+                        : parsed.GetInt("interval", 1, 1),
+                    ["savePngs"] = parsed.GetFlag("save-pngs"),
+                };
+                string? outDir = parsed.TryGetString("output-dir") ?? parsed.TryGetString("out-dir");
+                if (!string.IsNullOrWhiteSpace(outDir))
+                {
+                    p["outputDir"] = outDir;
+                }
+                if (parsed.TryGetFloat("spike-threshold") is float spike)
+                {
+                    p["spikeThreshold"] = spike;
+                }
+                if (parsed.TryGetString("roi") is string roiStr)
+                {
+                    string[] parts = roiStr.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    if (parts.Length != 4)
+                    {
+                        throw new ArgumentException("--roi requires 4 comma-separated integers (x,y,width,height).");
+                    }
+                    p["roi"] = new JsonArray(
+                        int.Parse(parts[0], CultureInfo.InvariantCulture),
+                        int.Parse(parts[1], CultureInfo.InvariantCulture),
+                        int.Parse(parts[2], CultureInfo.InvariantCulture),
+                        int.Parse(parts[3], CultureInfo.InvariantCulture));
+                }
+                return ("monocle.captureBurst", p);
+            }
+
+            case "scene-input":
+            case "get-scene-input":
+            {
+                var p = new JsonObject
+                {
+                    ["reset"] = parsed.GetFlag("reset"),
+                };
+                return ("monocle.getSceneInputState", p);
             }
 
             case "record-start":
