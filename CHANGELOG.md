@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.12.0] - 2026-12-24
+
+### Added
+- **First-Class Graphical VR Test Bench (`--mode test`)**:
+  - Compact `960x540` non-focus-grabbing windowed Test Bench (`Monocle [Test Bench]`) with zero `WH_MOUSE_LL` or Raw Input mouse capture, docked right-hand panel with `操控` (6DoF hand X/Y/Z, 3-axis wrist Yaw/Pitch/Roll, `看表` / `归零` presets, analog Trigger/Grip, and all 6 capacitive touch switches including `ThumbRest`) and `负载` (real-time GPU/VRAM/CPU/frame-drop/delay controls and live FPS / P95 / drop-ratio / GPU-time readouts) tabs, plus runtime switching to Experience Mode.
+- **Configurable Virtual HMD Display Modes**:
+  - Override default `1920x1080 @ 144 Hz` via `--display-width <640..7680>`, `--display-height <480..4320>`, and `--hz <45..240>`, propagated consistently through `ShmHeader`, `steamvr.vrsettings`, environment variables, and `driver_monocle.dll` (`GetRecommendedRenderTargetSize`, `GetWindowBounds`, `Prop_DisplayFrequency_Float`).
+- **Generic VR Performance Simulation & Frame Timing Telemetry**:
+  - Application-agnostic `D3D11SyntheticGpuLoad` (closed-loop `ID3D11Query` timestamp calibration), 64 MiB chunk `D3D11VramReserver` with safe `E_OUTOFMEMORY` clamping, core-safe `CpuContentionWorker` (reserving >= 1 logical core), deterministic `FrameDropScheduler`, and 600-frame ring-buffer `PerfTelemetryAccumulator` (P50/P95/P99/Max frame intervals, over-budget/over-2x-budget counts, GPU timing, drop/reprojection ratio, and host process memory/handles). Zero overhead when inactive and fully released on `monocle.reset` or exit.
+  - New JSON-RPC 2.0 methods `monocle.setPerfProfile` and `monocle.getPerfTelemetry`, CLI subcommands `rpc set-perf` and `rpc perf-telemetry`, and strongly-typed `KLab.Monocle.Testing` client helpers.
+- **Automated Verification Primitives**:
+  - Multi-frame `monocle.captureBurst` (luma/black-frame detection, inter-frame MAD spike analysis, and ROI perimeter alpha metrics), deterministic `monocle.playTrajectory` (6DoF Slerp, analog/5-finger curls, and synchronized burst capture), and downstream `monocle.getSceneInputState` (`VRApplication_Scene` action and 5-finger skeletal curl isolation probe).
+
+### Changed
+- **Dual-Mode Architecture**: Promoted Test Mode (`--mode test` / `--headless`) to a first-class graphical and automated VR test bench while preserving the complete v14 Experience Mode (`--mode experience`) unchanged.
+
+---
+
 ## [0.10.0] - 2026-12-22
 
 ### Added

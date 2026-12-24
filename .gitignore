@@ -11,5 +11,6 @@ obj/
 *.snupkg
 TestResults/
 artifacts/
+/dist/
 .DS_Store
 Thumbs.db
