@@ -137,7 +137,7 @@ internal static partial class Program
               --mode <test|experience> Run mode: windowed Test Bench (960x540, no focus grab) or Experience (default windowed: experience, headless: test)
               --vsync [on|off]        Enable or disable VSync (default: off, new-eye-frame driven low-latency)
               --max-fps <N>           Optional FPS cap (0 = automatic display/HMD cap, default: 0)
-              --hz <30..360>          Virtual HMD refresh rate in Hz (default: 144)
+              --hz <45..240>          Virtual HMD refresh rate in Hz (default: 144)
               --shm <name>            Shared-memory region override (default: Local\MonocleDriverState)
               --rpc-pipe <name>       JSON-RPC 2.0 pipe name (default: monocle-rpc)
               --driver-dir <path>     Path to driver_monocle package directory
@@ -145,14 +145,15 @@ internal static partial class Program
               --bindings <path>       Optional JSON bindings/sensitivity configuration file
               --width <px>            Initial window width (default: 1600)
               --height <px>           Initial window height (default: 900)
-              --render-width <px>     Per-eye virtual HMD width (default: 1920)
-              --render-height <px>    Per-eye virtual HMD height (default: 1080)
+              --display-width <px>    Per-eye virtual HMD width 640..7680 (default: 1920)
+              --display-height <px>   Per-eye virtual HMD height 480..4320 (default: 1080)
               --hfov <deg>            Horizontal FOV in degrees (default: 100)
 
             RPC Commands:
               ping, state, step, wait-frames, aim-uv, aim-world, click, drag, scroll,
               set-input, set-mode, set-hmd, set-hand, capture, capture-burst, scene-input,
-              haptics, wait-haptic, record-start, record-stop, replay, reset, shutdown
+              set-perf, perf-telemetry, haptics, wait-haptic, record-start, record-stop,
+              replay, reset, shutdown
 
             Interactive Controls (Windowed Mode, v14 symmetric bindings, customizable via Esc Settings Panel):
               Esc                     Toggle Monocle settings panel (releases mouse capture)
@@ -196,6 +197,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
     private readonly MonoclePauseMenu _pauseMenu = new();
     private readonly TestBenchOverlayPanel _testBench = new();
     private readonly SceneInputProbeTracker _sceneInputProbe = new();
+    private readonly MonoclePerfSimulator _perfSimulator = new();
     private readonly MonocleUpdateClient _updateClient = new();
     private readonly Stopwatch _uptimeClock = Stopwatch.StartNew();
     private readonly CancellationTokenSource _calloutDismissCts = new();
@@ -358,6 +360,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         }
 
         _sharedMemory = MonocleSharedMemory.OpenOrCreateNamed(effectiveShm, initializeHeader: true);
+        _sharedMemory.WriteDesiredDisplayConfig(_displayConfig);
         MonocleSnapshot initial = _input.GetSnapshot();
         _sharedMemory.WriteHostState(in initial, userActivitySeq: Volatile.Read(ref _userActivitySeq));
     }
@@ -452,11 +455,15 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
         _headlessCapture = new HeadlessD3D11FrameCapture(_displayConfig, GetCompositor, GetTelemetry);
         if (_vrIsSceneApp)
         {
-            _headlessScenePumper = new HeadlessScenePumper(GetCompositor, _sceneInputProbe);
+            _headlessScenePumper = new HeadlessScenePumper(
+                GetCompositor,
+                _sceneInputProbe,
+                _perfSimulator,
+                _displayConfig.RefreshRateHz);
             _headlessScenePumper.Start();
         }
 
-        double targetHz = _options.MaxFps > 0 ? _options.MaxFps : Math.Clamp(_options.RefreshRateHz, 30f, 360f);
+        double targetHz = _options.MaxFps > 0 ? _options.MaxFps : Math.Clamp(_options.RefreshRateHz, 45f, 240f);
         double targetFrameSec = 1.0 / targetHz;
 
         double lastTime = _uptimeClock.Elapsed.TotalSeconds;
@@ -492,6 +499,11 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
             {
                 wasDriverOnline = false;
                 _headlessScenePumper?.RequestStop();
+            }
+
+            if (_headlessScenePumper is null)
+            {
+                _perfSimulator.RecordFrameOnly(dt * 1000.0, _displayConfig.RefreshRateHz);
             }
 
             double elapsed = _uptimeClock.Elapsed.TotalSeconds - frameStart;
@@ -760,6 +772,16 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
                     IsLaunchButtonHovered: _standbyLaunchHovered && !telemetry.IsDriverActive,
                     CurrentFps: currentFps);
 
+                _perfSimulator.ExecuteD3D11Frame(
+                    _renderer.Device,
+                    _renderer.DeviceContext,
+                    instMs,
+                    _displayConfig.RefreshRateHz,
+                    out _);
+
+                PerfSimulationProfile activePerf = _perfSimulator.ActiveProfile;
+                PerfTelemetrySnapshot perfTelemetry = _perfSimulator.GetTelemetry(_displayConfig);
+
                 _swapChainOccluded = _renderer.RenderFrame(
                     in menuContext,
                     _pauseMenu,
@@ -767,7 +789,9 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
                     currentFps,
                     smoothedFrameMs,
                     gamepadState.Connected,
-                    _testBench);
+                    _testBench,
+                    activePerf,
+                    perfTelemetry);
 
                 double now = _uptimeClock.Elapsed.TotalSeconds;
                 lastPresentTimeSeconds = now;
@@ -1178,7 +1202,12 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
             isTestMode = _input.RunMode == MonocleRunMode.Test;
             if (isTestMode)
             {
-                testBenchHandled = _testBench.OnMouseMove(logicalX, logicalY, _input);
+                testBenchHandled = _testBench.OnMouseMove(
+                    logicalX,
+                    logicalY,
+                    _input,
+                    _perfSimulator.ActiveProfile,
+                    p => _perfSimulator.SetProfile(p));
             }
         }
 
@@ -1240,7 +1269,12 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
             {
                 if (down && button == SDL.ButtonLeft)
                 {
-                    testBenchConsumed = _testBench.OnMouseButtonDown(logicalX, logicalY, _input);
+                    testBenchConsumed = _testBench.OnMouseButtonDown(
+                        logicalX,
+                        logicalY,
+                        _input,
+                        _perfSimulator.ActiveProfile,
+                        p => _perfSimulator.SetProfile(p));
                 }
                 else if (!down && button == SDL.ButtonLeft)
                 {
@@ -2366,6 +2400,16 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
     public SceneInputProbeSnapshot GetSceneInputState(bool reset = false) =>
         _sceneInputProbe.GetSnapshot(reset);
 
+    public DisplayConfig DisplayConfig => _displayConfig;
+
+    public PerfSimulationProfile GetPerfProfile() => _perfSimulator.ActiveProfile;
+
+    public PerfSimulationProfile SetPerfProfile(PerfSimulationProfile profile) =>
+        _perfSimulator.SetProfile(profile);
+
+    public PerfTelemetrySnapshot GetPerfTelemetry(bool reset = false) =>
+        _perfSimulator.GetTelemetry(_displayConfig, reset);
+
     public void RequestShutdown()
     {
         _running = false;
@@ -2616,6 +2660,7 @@ internal sealed class MonocleHost : IMonocleAutomationHost, IPauseMenuCallbacks,
 
         _automationServer?.Dispose();
         _headlessScenePumper?.Dispose();
+        _perfSimulator.Dispose();
 
         lock (_vrLock)
         {

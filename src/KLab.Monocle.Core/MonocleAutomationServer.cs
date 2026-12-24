@@ -29,6 +29,10 @@ public interface IMonocleAutomationHost
         CaptureBurstHelper.CaptureDefaultAsync(
             this, frameCount, intervalFrames, roi, savePngs, outputDir, spikeMadThreshold, cancellationToken);
     SceneInputProbeSnapshot GetSceneInputState(bool reset = false) => SceneInputProbeSnapshot.Inactive;
+    DisplayConfig DisplayConfig => DisplayConfig.DefaultWidescreen;
+    PerfSimulationProfile GetPerfProfile() => PerfSimulationProfile.Inactive;
+    PerfSimulationProfile SetPerfProfile(PerfSimulationProfile profile) => PerfSimulationProfile.Inactive;
+    PerfTelemetrySnapshot GetPerfTelemetry(bool reset = false) => default;
     string? VrPathregOverride => Environment.GetEnvironmentVariable("VR_PATHREG_OVERRIDE");
     void OnFrameStepped(MonocleSnapshot snapshot, float deltaSeconds) { }
     void RequestShutdown() { }
@@ -108,14 +112,19 @@ internal static class CaptureBurstHelper
 /// <summary>
 /// Thread-safe in-process automation host backed by a MonocleInputController, optional shared memory, and optional frame capture.
 /// </summary>
-public sealed class HeadlessMonocleAutomationHost : IMonocleAutomationHost
+public sealed class HeadlessMonocleAutomationHost : IMonocleAutomationHost, IDisposable
 {
     private readonly MonocleInputController _controller;
     private readonly MonocleSharedMemory? _sharedMemory;
     private readonly IMonocleFrameCapture? _frameCapture;
     private readonly string? _vrPathregOverride;
     private readonly SceneInputProbeTracker? _sceneInputProbe;
+    private readonly PerfTelemetryAccumulator _perfTelemetry = new();
+    private readonly CpuContentionWorker _cpuWorker = new();
     private readonly object _stateLock = new();
+    private readonly object _perfLock = new();
+    private PerfSimulationProfile _perfProfile = PerfSimulationProfile.Inactive;
+    private long _stepOrdinal;
     private bool _shutdownRequested;
 
     public HeadlessMonocleAutomationHost(
@@ -134,6 +143,47 @@ public sealed class HeadlessMonocleAutomationHost : IMonocleAutomationHost
 
     public bool ShutdownRequested => Volatile.Read(ref _shutdownRequested);
     public string? VrPathregOverride => _vrPathregOverride ?? Environment.GetEnvironmentVariable("VR_PATHREG_OVERRIDE");
+    public DisplayConfig DisplayConfig => _controller.DisplayConfig;
+
+    public PerfSimulationProfile GetPerfProfile()
+    {
+        lock (_perfLock)
+        {
+            return _perfProfile;
+        }
+    }
+
+    public PerfSimulationProfile SetPerfProfile(PerfSimulationProfile profile)
+    {
+        PerfSimulationProfile normalized = profile.Normalize();
+        lock (_perfLock)
+        {
+            _perfProfile = normalized;
+            _cpuWorker.Apply(normalized.CpuContentionThreads, normalized.CpuContentionDuty);
+            return normalized;
+        }
+    }
+
+    public PerfTelemetrySnapshot GetPerfTelemetry(bool reset = false)
+    {
+        PerfSimulationProfile active = GetPerfProfile();
+        DisplayConfig dc = _controller.DisplayConfig;
+        return _perfTelemetry.GetSnapshot(active, dc.RenderWidth, dc.RenderHeight, dc.RefreshRateHz, reset);
+    }
+
+    public void OnFrameStepped(MonocleSnapshot snapshot, float deltaSeconds)
+    {
+        PerfSimulationProfile p = GetPerfProfile();
+        long ord = Interlocked.Increment(ref _stepOrdinal);
+        bool dropped = FrameDropScheduler.ShouldDropFrame(ord, p.FrameDropEveryN);
+        double intervalMs = Math.Max(0.0, deltaSeconds * 1000.0) + p.ExtraFrameDelayMs;
+        _perfTelemetry.RecordFrame(intervalMs, p.SceneGpuLoadMs, dropped, _controller.DisplayConfig.RefreshRateHz);
+    }
+
+    public void Dispose()
+    {
+        _cpuWorker.Dispose();
+    }
 
     public MonocleSnapshot ExecuteOnState(Func<MonocleInputController, MonocleSnapshot> action)
     {
@@ -379,6 +429,8 @@ public sealed class MonocleAutomationServer : IDisposable
             "monocle.captureBurst" => await HandleCaptureBurstAsync(paramsElem, ct).ConfigureAwait(false),
             "monocle.playTrajectory" => await HandlePlayTrajectoryAsync(paramsElem, ct).ConfigureAwait(false),
             "monocle.getSceneInputState" => HandleGetSceneInputState(paramsElem),
+            "monocle.setPerfProfile" => HandleSetPerfProfile(paramsElem),
+            "monocle.getPerfTelemetry" => HandleGetPerfTelemetry(paramsElem),
             "monocle.recordStart" => HandleRecordStart(paramsElem),
             "monocle.recordStop" => HandleRecordStop(paramsElem),
             "monocle.replay" => await HandleReplayAsync(paramsElem, ct).ConfigureAwait(false),
@@ -399,7 +451,13 @@ public sealed class MonocleAutomationServer : IDisposable
     {
         MonocleSnapshot snap = _host.ExecuteOnState(static ctrl => ctrl.GetSnapshot());
         MonocleTelemetrySnapshot telemetry = _host.GetTelemetry();
-        return SerializeState(snap, telemetry, GetCompositeFrameIndex(telemetry), _host.VrPathregOverride);
+        return SerializeState(
+            snap,
+            telemetry,
+            GetCompositeFrameIndex(telemetry),
+            _host.VrPathregOverride,
+            _host.DisplayConfig,
+            _host.GetPerfProfile().IsActive);
     }
 
     private async Task<JsonNode> HandleWaitFramesAsync(JsonElement? p, CancellationToken ct)
@@ -1265,8 +1323,40 @@ public sealed class MonocleAutomationServer : IDisposable
         };
     }
 
+    private JsonNode HandleSetPerfProfile(JsonElement? p)
+    {
+        bool reset = GetOptionalBool(p, "reset", false);
+        PerfSimulationProfile current = reset ? PerfSimulationProfile.Inactive : _host.GetPerfProfile();
+
+        double gpuMs = TryGetOptionalDouble(p, "sceneGpuLoadMs") ?? current.SceneGpuLoadMs;
+        int vramMb = TryGetOptionalInt(p, "vramReservationMb") ?? current.VramReservationMb;
+        int cpuThreads = TryGetOptionalInt(p, "cpuContentionThreads") ?? current.CpuContentionThreads;
+        double cpuDuty = TryGetOptionalDouble(p, "cpuContentionDuty") ?? current.CpuContentionDuty;
+        int dropEveryN = TryGetOptionalInt(p, "frameDropEveryN") ?? current.FrameDropEveryN;
+        double extraDelayMs = TryGetOptionalDouble(p, "extraFrameDelayMs") ?? current.ExtraFrameDelayMs;
+
+        var requested = new PerfSimulationProfile(
+            SceneGpuLoadMs: gpuMs,
+            VramReservationMb: vramMb,
+            CpuContentionThreads: cpuThreads,
+            CpuContentionDuty: cpuDuty,
+            FrameDropEveryN: dropEveryN,
+            ExtraFrameDelayMs: extraDelayMs).Normalize();
+
+        PerfSimulationProfile applied = _host.SetPerfProfile(requested);
+        return SerializePerfProfile(applied);
+    }
+
+    private JsonNode HandleGetPerfTelemetry(JsonElement? p)
+    {
+        bool reset = GetOptionalBool(p, "reset", false);
+        PerfTelemetrySnapshot snap = _host.GetPerfTelemetry(reset);
+        return SerializePerfTelemetry(snap);
+    }
+
     private JsonNode HandleReset()
     {
+        _host.SetPerfProfile(PerfSimulationProfile.Inactive);
         MonocleSnapshot snap = _host.ExecuteOnState(static ctrl =>
         {
             ctrl.Reset();
@@ -1276,7 +1366,13 @@ public sealed class MonocleAutomationServer : IDisposable
         return new JsonObject
         {
             ["ok"] = true,
-            ["state"] = SerializeState(snap, telemetry, GetCompositeFrameIndex(telemetry), _host.VrPathregOverride),
+            ["state"] = SerializeState(
+                snap,
+                telemetry,
+                GetCompositeFrameIndex(telemetry),
+                _host.VrPathregOverride,
+                _host.DisplayConfig,
+                perfProfileActive: false),
         };
     }
 
@@ -1382,16 +1478,26 @@ public sealed class MonocleAutomationServer : IDisposable
         MonocleSnapshot snap,
         MonocleTelemetrySnapshot telemetry,
         ulong frameIndex,
-        string? vrPathregOverride = null)
+        string? vrPathregOverride = null,
+        DisplayConfig? displayConfig = null,
+        bool perfProfileActive = false)
     {
         Pose leftTip = ControllerProfileOffsets.OculusTouch.GetTipWorldPose(snap.LeftHandPose, HandSide.Left);
         Pose rightTip = ControllerProfileOffsets.OculusTouch.GetTipWorldPose(snap.RightHandPose, HandSide.Right);
+        DisplayConfig dc = displayConfig ?? DisplayConfig.DefaultWidescreen;
+        int effWidth = telemetry.EyeWidth > 0 ? telemetry.EyeWidth : dc.RenderWidth;
+        int effHeight = telemetry.EyeHeight > 0 ? telemetry.EyeHeight : dc.RenderHeight;
+        float effHz = telemetry.RefreshRateHz > 1f ? telemetry.RefreshRateHz : dc.RefreshRateHz;
 
         return new JsonObject
         {
             ["mode"] = FormatMode(snap.Mode),
             ["runMode"] = FormatRunMode(snap.RunMode),
             ["activeHand"] = FormatHand(snap.ActiveHand),
+            ["displayWidth"] = effWidth,
+            ["displayHeight"] = effHeight,
+            ["displayHz"] = effHz,
+            ["perfProfileActive"] = perfProfileActive,
             ["isCursorCaptured"] = snap.IsCursorCaptured,
             ["shouldHideSystemCursor"] = snap.ShouldHideSystemCursor,
             ["yawDegrees"] = snap.YawDegrees,
@@ -1843,7 +1949,44 @@ public sealed class MonocleAutomationServer : IDisposable
     private static float GetOptionalFloat(JsonElement? p, string name, float defaultValue) =>
         TryGetOptionalFloat(p, name) ?? defaultValue;
 
-    private static int GetOptionalInt(JsonElement? p, string name, int defaultValue)
+    private static JsonObject SerializePerfProfile(PerfSimulationProfile p) => new()
+    {
+        ["sceneGpuLoadMs"] = p.SceneGpuLoadMs,
+        ["vramReservationMb"] = p.VramReservationMb,
+        ["cpuContentionThreads"] = p.CpuContentionThreads,
+        ["cpuContentionDuty"] = p.CpuContentionDuty,
+        ["frameDropEveryN"] = p.FrameDropEveryN,
+        ["extraFrameDelayMs"] = p.ExtraFrameDelayMs,
+        ["isActive"] = p.IsActive,
+    };
+
+    private static JsonObject SerializePerfTelemetry(PerfTelemetrySnapshot t) => new()
+    {
+        ["sampleCount"] = t.SampleCount,
+        ["windowSeconds"] = t.WindowSeconds,
+        ["targetHz"] = t.TargetHz,
+        ["effectiveFps"] = t.EffectiveFps,
+        ["frameIntervalAvgMs"] = t.FrameIntervalAvgMs,
+        ["frameIntervalP50Ms"] = t.FrameIntervalP50Ms,
+        ["frameIntervalP95Ms"] = t.FrameIntervalP95Ms,
+        ["frameIntervalP99Ms"] = t.FrameIntervalP99Ms,
+        ["frameIntervalMaxMs"] = t.FrameIntervalMaxMs,
+        ["overBudgetFrameCount"] = t.OverBudgetFrameCount,
+        ["over2xBudgetFrameCount"] = t.Over2xBudgetFrameCount,
+        ["sceneGpuAvgMs"] = t.SceneGpuAvgMs,
+        ["sceneGpuP95Ms"] = t.SceneGpuP95Ms,
+        ["sceneGpuMaxMs"] = t.SceneGpuMaxMs,
+        ["droppedFrameCount"] = t.DroppedFrameCount,
+        ["reprojectionRatio"] = t.ReprojectionRatio,
+        ["activeProfile"] = SerializePerfProfile(t.ActiveProfile),
+        ["displayWidth"] = t.DisplayWidth,
+        ["displayHeight"] = t.DisplayHeight,
+        ["hostPrivateBytes"] = t.HostPrivateBytes,
+        ["hostWorkingSetBytes"] = t.HostWorkingSetBytes,
+        ["hostHandleCount"] = t.HostHandleCount,
+    };
+
+    private static int? TryGetOptionalInt(JsonElement? p, string name)
     {
         if (p.HasValue && p.Value.ValueKind == JsonValueKind.Object &&
             p.Value.TryGetProperty(name, out JsonElement elem) &&
@@ -1851,8 +1994,11 @@ public sealed class MonocleAutomationServer : IDisposable
         {
             return elem.GetInt32();
         }
-        return defaultValue;
+        return null;
     }
+
+    private static int GetOptionalInt(JsonElement? p, string name, int defaultValue) =>
+        TryGetOptionalInt(p, name) ?? defaultValue;
 
     private static ulong GetOptionalUInt64(JsonElement? p, string name, ulong defaultValue)
     {

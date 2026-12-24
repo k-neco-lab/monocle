@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Pipes;
 using KLab.Monocle.Core;
 
@@ -192,6 +193,18 @@ public sealed class MonocleSandboxFixture : IAsyncDisposable, IDisposable
             psi.ArgumentList.Add("--headless");
             psi.ArgumentList.Add("--rpc-pipe");
             psi.ArgumentList.Add(rpcPipeName);
+            if (displayConfig.HasValue)
+            {
+                DisplayConfig dc = displayConfig.Value;
+                psi.ArgumentList.Add("--display-width");
+                psi.ArgumentList.Add(dc.RenderWidth.ToString(CultureInfo.InvariantCulture));
+                psi.ArgumentList.Add("--display-height");
+                psi.ArgumentList.Add(dc.RenderHeight.ToString(CultureInfo.InvariantCulture));
+                psi.ArgumentList.Add("--hz");
+                psi.ArgumentList.Add(dc.RefreshRateHz.ToString(CultureInfo.InvariantCulture));
+                psi.ArgumentList.Add("--hfov");
+                psi.ArgumentList.Add(dc.HorizontalFovDegrees.ToString(CultureInfo.InvariantCulture));
+            }
             if (extraArguments is not null)
             {
                 foreach (string arg in extraArguments)
@@ -273,6 +286,7 @@ public sealed class MonocleSandboxFixture : IAsyncDisposable, IDisposable
         _serverWriteStream?.Dispose();
         WaitInProcessServer();
         _inProcessServer?.Dispose();
+        InProcessHost?.Dispose();
         SharedMemory?.Dispose();
 
         if (_hostProcess is not null)
@@ -310,6 +324,7 @@ public sealed class MonocleSandboxFixture : IAsyncDisposable, IDisposable
         if (_serverWriteStream is not null) await _serverWriteStream.DisposeAsync().ConfigureAwait(false);
         WaitInProcessServer();
         _inProcessServer?.Dispose();
+        InProcessHost?.Dispose();
         SharedMemory?.Dispose();
 
         if (_hostProcess is not null)

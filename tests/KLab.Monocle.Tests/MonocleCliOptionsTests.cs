@@ -74,11 +74,11 @@ public sealed class MonocleCliOptionsTests
     {
         var high = MonocleCliOptions.Parse(["--max-fps", "99999", "--hz", "999"]);
         Assert.Equal(2000, high.MaxFps);
-        Assert.Equal(360f, high.RefreshRateHz);
+        Assert.Equal(240f, high.RefreshRateHz);
 
         var low = MonocleCliOptions.Parse(["--max-fps", "-10", "--refresh-rate", "5"]);
         Assert.Equal(0, low.MaxFps);
-        Assert.Equal(30f, low.RefreshRateHz);
+        Assert.Equal(45f, low.RefreshRateHz);
     }
 
     [Theory]

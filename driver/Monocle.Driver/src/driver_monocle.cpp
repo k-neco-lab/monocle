@@ -30,8 +30,12 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kDegToRad = kPi / 180.0;
 constexpr uint32_t kSkeletonBoneCount = 31;
 constexpr uint64_t kUniverseId = 2;
-constexpr float kMinRefreshHz = 30.0f;
-constexpr float kMaxRefreshHz = 360.0f;
+constexpr uint32_t kMinDisplayWidth = 640u;
+constexpr uint32_t kMaxDisplayWidth = 7680u;
+constexpr uint32_t kMinDisplayHeight = 480u;
+constexpr uint32_t kMaxDisplayHeight = 4320u;
+constexpr float kMinRefreshHz = 45.0f;
+constexpr float kMaxRefreshHz = 240.0f;
 
 // Default widescreen 16:9 virtual HMD configuration (overridable via settings/env/SET_DISPLAY).
 struct DisplaySettings {
@@ -738,44 +742,83 @@ void LoadDisplaySettings() {
     DisplaySettings cfg{};
 
     if (auto* settings = vr::VRSettings()) {
-        vr::EVRSettingsError err = vr::VRSettingsError_None;
-        const int32_t w = settings->GetInt32("driver_monocle", "renderWidth", &err);
-        if (err == vr::VRSettingsError_None && w >= 640 && w <= 4096) {
-            cfg.renderWidth = static_cast<uint32_t>(w);
-        }
-        err = vr::VRSettingsError_None;
-        const int32_t h = settings->GetInt32("driver_monocle", "renderHeight", &err);
-        if (err == vr::VRSettingsError_None && h >= 360 && h <= 2160) {
-            cfg.renderHeight = static_cast<uint32_t>(h);
-        }
-        err = vr::VRSettingsError_None;
-        const float fov = settings->GetFloat("driver_monocle", "horizontalFovDeg", &err);
-        if (err == vr::VRSettingsError_None && fov >= 60.0f && fov <= 130.0f) {
-            cfg.horizontalFovDeg = fov;
-        }
-        err = vr::VRSettingsError_None;
-        const float hz = settings->GetFloat("driver_monocle", "refreshRate", &err);
-        if (err == vr::VRSettingsError_None && hz >= kMinRefreshHz && hz <= kMaxRefreshHz) {
-            cfg.refreshRate = hz;
+        const char* sections[2] = {"monocle", "driver_monocle"};
+        for (const char* section : sections) {
+            vr::EVRSettingsError err = vr::VRSettingsError_None;
+            int32_t w = settings->GetInt32(section, "renderWidth", &err);
+            if (err != vr::VRSettingsError_None) {
+                err = vr::VRSettingsError_None;
+                w = settings->GetInt32(section, "displayWidth", &err);
+            }
+            if (err == vr::VRSettingsError_None && w >= static_cast<int32_t>(kMinDisplayWidth) && w <= static_cast<int32_t>(kMaxDisplayWidth)) {
+                cfg.renderWidth = static_cast<uint32_t>(w);
+            }
+
+            err = vr::VRSettingsError_None;
+            int32_t h = settings->GetInt32(section, "renderHeight", &err);
+            if (err != vr::VRSettingsError_None) {
+                err = vr::VRSettingsError_None;
+                h = settings->GetInt32(section, "displayHeight", &err);
+            }
+            if (err == vr::VRSettingsError_None && h >= static_cast<int32_t>(kMinDisplayHeight) && h <= static_cast<int32_t>(kMaxDisplayHeight)) {
+                cfg.renderHeight = static_cast<uint32_t>(h);
+            }
+
+            err = vr::VRSettingsError_None;
+            const float fov = settings->GetFloat(section, "horizontalFovDeg", &err);
+            if (err == vr::VRSettingsError_None && fov >= 60.0f && fov <= 130.0f) {
+                cfg.horizontalFovDeg = fov;
+            }
+
+            err = vr::VRSettingsError_None;
+            const float hz = settings->GetFloat(section, "refreshRate", &err);
+            if (err == vr::VRSettingsError_None && hz >= kMinRefreshHz && hz <= kMaxRefreshHz) {
+                cfg.refreshRate = hz;
+            }
         }
     }
 
     char envBuf[64] = {};
-    if (GetEnvironmentVariableA("MONOCLE_RENDER_WIDTH", envBuf, sizeof(envBuf)) > 0) {
+    if (GetEnvironmentVariableA("MONOCLE_RENDER_WIDTH", envBuf, sizeof(envBuf)) > 0 ||
+        GetEnvironmentVariableA("MONOCLE_DISPLAY_WIDTH", envBuf, sizeof(envBuf)) > 0) {
         const long v = std::strtol(envBuf, nullptr, 10);
-        if (v >= 640 && v <= 4096) cfg.renderWidth = static_cast<uint32_t>(v);
+        if (v >= static_cast<long>(kMinDisplayWidth) && v <= static_cast<long>(kMaxDisplayWidth)) {
+            cfg.renderWidth = static_cast<uint32_t>(v);
+        }
     }
-    if (GetEnvironmentVariableA("MONOCLE_RENDER_HEIGHT", envBuf, sizeof(envBuf)) > 0) {
+    if (GetEnvironmentVariableA("MONOCLE_RENDER_HEIGHT", envBuf, sizeof(envBuf)) > 0 ||
+        GetEnvironmentVariableA("MONOCLE_DISPLAY_HEIGHT", envBuf, sizeof(envBuf)) > 0) {
         const long v = std::strtol(envBuf, nullptr, 10);
-        if (v >= 360 && v <= 2160) cfg.renderHeight = static_cast<uint32_t>(v);
+        if (v >= static_cast<long>(kMinDisplayHeight) && v <= static_cast<long>(kMaxDisplayHeight)) {
+            cfg.renderHeight = static_cast<uint32_t>(v);
+        }
     }
     if (GetEnvironmentVariableA("MONOCLE_HFOV_DEG", envBuf, sizeof(envBuf)) > 0) {
         const float v = std::strtof(envBuf, nullptr);
         if (v >= 60.0f && v <= 130.0f) cfg.horizontalFovDeg = v;
     }
-    if (GetEnvironmentVariableA("MONOCLE_REFRESH_RATE", envBuf, sizeof(envBuf)) > 0) {
+    if (GetEnvironmentVariableA("MONOCLE_REFRESH_RATE", envBuf, sizeof(envBuf)) > 0 ||
+        GetEnvironmentVariableA("MONOCLE_DISPLAY_HZ", envBuf, sizeof(envBuf)) > 0) {
         const float v = std::strtof(envBuf, nullptr);
         if (v >= kMinRefreshHz && v <= kMaxRefreshHz) cfg.refreshRate = v;
+    }
+
+    if (g_shmRegion) {
+        const uint32_t shmW = __atomic_load_n(&g_shmRegion->header.desiredDisplayWidth, __ATOMIC_ACQUIRE);
+        const uint32_t shmH = __atomic_load_n(&g_shmRegion->header.desiredDisplayHeight, __ATOMIC_ACQUIRE);
+        const uint32_t shmMilliHz = __atomic_load_n(&g_shmRegion->header.desiredRefreshRateMilliHz, __ATOMIC_ACQUIRE);
+        if (shmW >= kMinDisplayWidth && shmW <= kMaxDisplayWidth) {
+            cfg.renderWidth = shmW;
+        }
+        if (shmH >= kMinDisplayHeight && shmH <= kMaxDisplayHeight) {
+            cfg.renderHeight = shmH;
+        }
+        if (shmMilliHz > 0u) {
+            const float shmHz = static_cast<float>(shmMilliHz) / 1000.0f;
+            if (shmHz >= kMinRefreshHz && shmHz <= kMaxRefreshHz) {
+                cfg.refreshRate = shmHz;
+            }
+        }
     }
 
     g_displaySettings = cfg;
@@ -783,6 +826,7 @@ void LoadDisplaySettings() {
     g_renderHeight.store(cfg.renderHeight, std::memory_order_relaxed);
     g_horizontalFovDeg.store(cfg.horizontalFovDeg, std::memory_order_relaxed);
     g_refreshRateHz.store(cfg.refreshRate, std::memory_order_relaxed);
+    PublishDisplayTelemetryToShm();
 
     DriverLog("driver_monocle: display %ux%u (aspect=%.4f) hfov=%.1fdeg %.1fHz\n",
               cfg.renderWidth, cfg.renderHeight, cfg.AspectRatio(), cfg.horizontalFovDeg, cfg.refreshRate);
@@ -1742,8 +1786,8 @@ std::string HandleCommand(const std::string& rawLine, std::atomic<bool>& clientS
         if (!(iss >> w >> h >> hfov >> hz)) {
             return "ERR usage: SET_DISPLAY <width> <height> <hfovDeg> <refreshHz>\n";
         }
-        w = std::clamp<uint32_t>(w, 640u, 4096u);
-        h = std::clamp<uint32_t>(h, 360u, 2160u);
+        w = std::clamp<uint32_t>(w, kMinDisplayWidth, kMaxDisplayWidth);
+        h = std::clamp<uint32_t>(h, kMinDisplayHeight, kMaxDisplayHeight);
         hfov = std::clamp(hfov, 60.0f, 130.0f);
         hz = std::clamp(hz, kMinRefreshHz, kMaxRefreshHz);
 
@@ -2052,8 +2096,8 @@ vr::EVRInitError Provider_Init(void*, vr::IVRDriverContext* pDriverContext) {
         vr::VRSettings()->SetBool(vr::k_pch_SteamVR_Section, "haveStartedTutorialForNativeChaperoneDriver", true);
         vr::VRSettings()->SetBool("driver_vrlink", "requestedDashboardTutorialForHands", true);
     }
-    LoadDisplaySettings();
     InitSharedMemory();
+    LoadDisplaySettings();
     UpdateDashboardTelemetryFlags();
 
     g_hmd.virtualDisplay.presentEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);

@@ -225,7 +225,7 @@ public sealed class MonocleCliOptions
                     case "--hz":
                     case "--refresh-rate":
                         if (i + 1 < args.Length && float.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out float hz))
-                            refreshRateHz = Math.Clamp(hz, 30f, 360f);
+                            refreshRateHz = Math.Clamp(hz, 45f, 240f);
                         break;
                     case "--shm":
                         if (i + 1 < args.Length) shmName = args[++i];
@@ -265,12 +265,14 @@ public sealed class MonocleCliOptions
                         }
                         break;
                     case "--render-width":
+                    case "--display-width":
                         if (i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int rw))
-                            renderW = Math.Clamp(rw, 640, 3840);
+                            renderW = Math.Clamp(rw, 640, 7680);
                         break;
                     case "--render-height":
+                    case "--display-height":
                         if (i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int rh))
-                            renderH = Math.Clamp(rh, 360, 2160);
+                            renderH = Math.Clamp(rh, 480, 4320);
                         break;
                     case "--hfov":
                         if (i + 1 < args.Length && float.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out float f))

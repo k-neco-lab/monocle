@@ -109,7 +109,11 @@ struct ShmHeader {
     uint32_t reserved0;
     uint64_t driverPid;
     uint64_t hostPid;
-    uint8_t reserved[32];
+    uint32_t desiredDisplayWidth;       // 0 = use settings/env/default
+    uint32_t desiredDisplayHeight;      // 0 = use settings/env/default
+    uint32_t desiredRefreshRateMilliHz; // 0 = use settings/env/default
+    uint32_t reserved1;
+    uint8_t reserved[16];
 };
 
 struct MonocleShmRegion {

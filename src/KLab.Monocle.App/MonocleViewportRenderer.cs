@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
@@ -369,7 +370,9 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
         float fps,
         float frameMs,
         bool gamepadConnected,
-        TestBenchOverlayPanel? testBench = null)
+        TestBenchOverlayPanel? testBench = null,
+        PerfSimulationProfile perfProfile = default,
+        PerfTelemetrySnapshot perfTelemetry = default)
     {
         if (_targetBitmap is null) return false;
         _lastFrameTimeSeconds = nowSeconds;
@@ -449,7 +452,7 @@ internal sealed class MonocleViewportRenderer : IMonocleFrameCapture, IDisposabl
         if (showTestBench)
         {
             MonocleSnapshot benchSnap = context.Snapshot;
-            testBench!.Render(_d2dContext, _dwriteFactory, logicalW, logicalH, in benchSnap);
+            testBench!.Render(_d2dContext, _dwriteFactory, logicalW, logicalH, in benchSnap, in perfProfile, in perfTelemetry);
         }
 
         _d2dContext.EndDraw();
@@ -1574,6 +1577,77 @@ internal static class MonocleUiVerifier
             MonocleViewportRenderer.DrawStandbyViewport(d2dCtx, vp, 2.4, in standbyCtx, titleFont, bodyFont, hintFont);
         });
 
+        // v0.12.0 Shot 6 & 7: Windowed Test Bench (960x540) — Controls tab + Perf Load tab
+        {
+            const int tbW = 960;
+            const int tbH = 540;
+            using ID3D11Texture2D tbTex = device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = tbW,
+                Height = tbH,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+            });
+            using IDXGISurface tbSurf = tbTex.QueryInterface<IDXGISurface>();
+            using ID2D1Bitmap1 tbTarget = d2dCtx.CreateBitmapFromDxgiSurface(
+                tbSurf,
+                new BitmapProperties1(new PixelFormat(Format.B8G8R8A8_UNorm, AlphaMode.Ignore), 96f, 96f, BitmapOptions.Target | BitmapOptions.CannotDraw));
+
+            var testBench = new TestBenchOverlayPanel();
+            MonocleSnapshot tbSnap = onlineSnap with { RunMode = MonocleRunMode.Test };
+            var sampleProfile = new PerfSimulationProfile(
+                SceneGpuLoadMs: 6.5,
+                VramReservationMb: 1024,
+                CpuContentionThreads: 4,
+                CpuContentionDuty: 0.65,
+                FrameDropEveryN: 10,
+                ExtraFrameDelayMs: 2.0);
+            var sampleTelemetry = new PerfTelemetrySnapshot(
+                SampleCount: 240,
+                WindowSeconds: 2.0,
+                TargetHz: 144.0,
+                EffectiveFps: 118.4,
+                FrameIntervalAvgMs: 8.4,
+                FrameIntervalP50Ms: 8.1,
+                FrameIntervalP95Ms: 11.6,
+                FrameIntervalP99Ms: 14.2,
+                FrameIntervalMaxMs: 16.5,
+                OverBudgetFrameCount: 42,
+                Over2xBudgetFrameCount: 4,
+                SceneGpuAvgMs: 6.4,
+                SceneGpuP95Ms: 7.2,
+                SceneGpuMaxMs: 8.1,
+                DroppedFrameCount: 24,
+                ReprojectionRatio: 0.175,
+                ActiveProfile: sampleProfile,
+                DisplayWidth: 1920,
+                DisplayHeight: 1080,
+                HostPrivateBytes: 128L * 1024 * 1024,
+                HostWorkingSetBytes: 192L * 1024 * 1024,
+                HostHandleCount: 420);
+
+            void SaveTestBenchShot(string fileName, TestBenchTab tab)
+            {
+                testBench.SetActiveTabForVerification(tab);
+                d2dCtx.Target = tbTarget;
+                d2dCtx.SetDpi(96f, 96f);
+                d2dCtx.BeginDraw();
+                d2dCtx.Clear(SteamVrTheme.StandbySpaceBg);
+                DrawSyntheticActiveVrBackdrop(d2dCtx, tbW, tbH);
+                testBench.Render(d2dCtx, dwrite, tbW, tbH, in tbSnap, in sampleProfile, in sampleTelemetry);
+                d2dCtx.EndDraw();
+                byte[] png = WicTextureEncoder.EncodeTextureToPng(device, context, tbTex);
+                File.WriteAllBytes(Path.Combine(fullDir, fileName), png);
+            }
+
+            SaveTestBenchShot("06_testbench_controls.png", TestBenchTab.Controls);
+            SaveTestBenchShot("07_testbench_perf.png", TestBenchTab.Perf);
+        }
+
         // 7. v5 multi-resolution offscreen UI verification: 1066x600 (1600x900 @ 150% DPI) + 1536x800
         void RenderSizedMenuSuite(int targetW, int targetH, string prefix, bool includeControlsScrolledBottom)
         {
@@ -2113,6 +2187,8 @@ internal sealed class HeadlessScenePumper : IDisposable
 
     private readonly Func<CVRCompositor?> _compositorAccessor;
     private readonly SceneInputProbeTracker? _inputProbe;
+    private readonly MonoclePerfSimulator? _perfSimulator;
+    private readonly double _targetHz;
     private readonly int _width;
     private readonly int _height;
     private readonly TrackedDevicePose_t[] _renderPoses = new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
@@ -2125,11 +2201,15 @@ internal sealed class HeadlessScenePumper : IDisposable
     public HeadlessScenePumper(
         Func<CVRCompositor?> compositorAccessor,
         SceneInputProbeTracker? inputProbe = null,
+        MonoclePerfSimulator? perfSimulator = null,
+        double targetHz = 144.0,
         int width = 640,
         int height = 360)
     {
         _compositorAccessor = compositorAccessor;
         _inputProbe = inputProbe;
+        _perfSimulator = perfSimulator;
+        _targetHz = double.IsFinite(targetHz) && targetHz > 1.0 ? targetHz : 144.0;
         _width = Math.Clamp(width, 256, 1920);
         _height = Math.Clamp(height, 256, 1080);
     }
@@ -2398,6 +2478,8 @@ internal sealed class HeadlessScenePumper : IDisposable
                 vMax = 1f,
             };
 
+            long lastFrameTicks = Stopwatch.GetTimestamp();
+
             while (_running)
             {
                 CVRCompositor? compositor = _compositorAccessor();
@@ -2421,6 +2503,16 @@ internal sealed class HeadlessScenePumper : IDisposable
 
                 if (!_running) break;
 
+                long nowTicks = Stopwatch.GetTimestamp();
+                double frameIntervalMs = (nowTicks - lastFrameTicks) * 1000.0 / Stopwatch.Frequency;
+                lastFrameTicks = nowTicks;
+
+                bool shouldDropFrame = false;
+                if (_perfSimulator is not null)
+                {
+                    _perfSimulator.ExecuteD3D11Frame(device!, context!, frameIntervalMs, _targetHz, out shouldDropFrame);
+                }
+
                 if (inputHandles is not null)
                 {
                     try
@@ -2435,15 +2527,18 @@ internal sealed class HeadlessScenePumper : IDisposable
 
                 if (waitErr == EVRCompositorError.None && compositor.CanRenderScene())
                 {
-                    try
+                    if (!shouldDropFrame)
                     {
-                        compositor.Submit(EVREye.Eye_Left, ref texture, ref bounds, EVRSubmitFlags.Submit_Default);
-                        compositor.Submit(EVREye.Eye_Right, ref texture, ref bounds, EVRSubmitFlags.Submit_Default);
-                    }
-                    catch
-                    {
-                        if (!_running) break;
-                        Thread.Sleep(25);
+                        try
+                        {
+                            compositor.Submit(EVREye.Eye_Left, ref texture, ref bounds, EVRSubmitFlags.Submit_Default);
+                            compositor.Submit(EVREye.Eye_Right, ref texture, ref bounds, EVRSubmitFlags.Submit_Default);
+                        }
+                        catch
+                        {
+                            if (!_running) break;
+                            Thread.Sleep(25);
+                        }
                     }
                 }
                 else

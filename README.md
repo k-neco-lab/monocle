@@ -1,36 +1,37 @@
 <div align="center">
   <img src="assets/icon.png" alt="Monocle" width="76" />
   <h1>Monocle</h1>
-  <p><strong>Virtual SteamVR 2.x HMD &amp; Dual Oculus Touch Driver, Desktop Simulator, and Headless JSON-RPC 2.0 Test Harness</strong></p>
+  <p><strong>Developer-Focused PC Graphical Interactive &amp; Automated VR Test Bench for SteamVR 2.x (Test Mode First-Class, Built-In Experience Mode)</strong></p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0" /></a>
+    <img src="https://img.shields.io/badge/version-0.12.0-38BDF8.svg" alt="Version: 0.12.0" />
     <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6.svg" alt="Platform: Windows x64" />
     <img src="https://img.shields.io/badge/runtime-.NET%2010%20%2B%20C%2B%2B17-512BD4.svg" alt="Runtime: .NET 10 + C++17" />
     <img src="https://img.shields.io/badge/SteamVR-2.x-1B2838.svg" alt="SteamVR 2.x" />
   </p>
 </div>
 
-**Monocle** is a **GPL-3.0**-licensed, zero-application-coupling virtual HMD and dual Oculus Touch skeletal controller suite for **SteamVR 2.x**, built by **K-Lab**.
+**Monocle** is a **GPL-3.0**-licensed, zero-application-coupling **PC graphical interactive & automated VR test bench** for **SteamVR 2.x**, built by **K-Lab**.
 
-Run and operate the native SteamVR Dashboard, OpenVR spatial overlays, or full SteamVR 3D applications on Windows without a physical headset—either interactively from a low-latency `16:9` desktop viewport (`SDL3` + `Direct3D 11`) or programmatically in CI via the headless **JSON-RPC 2.0** server and `KLab.Monocle.Testing` SDK.
+Designed with **Test Mode as a first-class citizen** (and interactive **Experience Mode** built in as a companion mode), Monocle lets VR developers inspect, stress-test, and automate SteamVR 3D applications, spatial overlays, and dashboards on Windows without a physical headset—either via the non-focus-grabbing windowed **Test Bench** (`--mode test`) or programmatically in CI via the headless **JSON-RPC 2.0** server and `KLab.Monocle.Testing` SDK.
 
 ---
 
-## Highlights (v14)
+## Highlights (v0.12.0)
 
-- **Dual-State View & Aim Interaction**:
+- **First-Class Graphical & Automated VR Test Bench (`--mode test`, `--headless`)**:
+  - **Windowed Test Bench (`--mode test`, compact `960x540`, zero focus grab)**: Never steals OS mouse focus or installs `WH_MOUSE_LL` hooks. Docked right-hand panel provides two clean tabs:
+    - **`操控` (Controls)**: Unrestricted 6DoF hand X/Y/Z sliders, 3-axis wrist Yaw/Pitch/Roll sliders, `看表` / `归零` presets, analog Trigger/Grip sliders, and all 6 capacitive touch toggles (including `ThumbRest`).
+    - **`负载` (Performance Stress & Telemetry)**: Live sliders for synthetic D3D11 GPU load (`0–20 ms`), resident VRAM reservation (`0–4096 MB`), CPU contention threads/duty, deterministic frame-drop interval, extra frame delay, one-click reset, and real-time FPS / P95 frame time / drop ratio / GPU time readouts.
+  - **Configurable Virtual HMD Resolution & Refresh Rate**: Override default `1920x1080 @ 144 Hz` via `--display-width <640..7680>`, `--display-height <480..4320>`, and `--hz <45..240>` (propagated consistently through SHM header, `steamvr.vrsettings`, environment variables, and `driver_monocle.dll` `GetRecommendedRenderTargetSize` / `GetWindowBounds` / `Prop_DisplayFrequency_Float`).
+  - **Generic VR Performance Simulation & Frame Timing Telemetry**:
+    - Closed-loop `D3D11SyntheticGpuLoad` calibrated via `ID3D11Query` (`Timestamp` + `TimestampDisjoint`), 64 MiB chunk `D3D11VramReserver` with safe `E_OUTOFMEMORY` clamping, core-safe `CpuContentionWorker` (always reserves >= 1 core), deterministic `FrameDropScheduler`, and `PerfTelemetryAccumulator` (600-frame ring buffer reporting P50/P95/P99/Max frame intervals, over-budget/over-2x-budget frame counts, GPU timing, drop/reprojection ratio, and host process memory/handles). Zero overhead when inactive; 100% released on `monocle.reset` or exit.
+  - **Automated Verification Primitives**: Multi-frame `monocle.captureBurst` (luma/black-frame, inter-frame MAD spike, and ROI border alpha metrics), deterministic `monocle.playTrajectory` (6DoF Slerp + analog/5-finger curls + synchronized burst capture), and downstream `monocle.getSceneInputState` (`VRApplication_Scene` action/skeleton probe).
+- **Built-In Experience Mode (`--mode experience`, v14 Controls)**:
   - **View Mode (default)**: 1:1 linear HMD mouse-look in a clean, reticle-free `16:9` viewport with symmetric in-frustum dual-hand anchors `(±0.18, -0.22, -0.38)` and zero-jump `Tab` primary-hand switching (`< 1e-5 m` / `< 1e-4 deg`).
   - **Aim Mode (`LeftAlt` hold / `G` toggle)**: Never locks HMD look or twists the wrist—mouse continues 1:1 HMD Yaw/Pitch, enables the center micro-crosshair, smoothly tucks the active hand below the chin strictly outside the `16:9` `100°` HFOV left-eye frustum (`(-IPD/2, -0.14, -0.12)`), fades wrist attitude to neutral, and aligns `-37.4°` `/pose/tip` coaxially along center gaze (`< 1e-5 m` ray error).
-- **Generic OpenVR Modifiers**:
-  - **`R` 360° Mouse Thumbstick**: Hold `R` to pause HMD look and map 2D physical mouse motion directly onto the active hand's `[-1, 1]` unit-disk thumbstick (`LMB`/`RMB` stay independent; zeroes immediately on release).
-  - **`LeftCtrl` 3-Axis Wrist Rotation**: Hold `LeftCtrl` to route mouse X/Y to active-hand `Yaw`/`Pitch` and mouse wheel to `Roll`. Angles persist when `Ctrl` is released, reset immediately on `Ctrl + Middle Mouse` (without triggering Stick Click), smoothly auto-return on `Grip` release, and clear on Aim Mode entry or `End` reset.
-- **34 Conflict-Free Bindings, Live Mini Controller Overlay & Minimalist HUD**:
-  - Standardized `ConfigVersion 14` keymap with automatic conflict-swapping rebinding (`%APPDATA%\Monocle\bindings.json`).
-  - Press `F5` to toggle the bottom-right real-time dual Oculus Touch mini controller overlay (360° thumbstick vectors, `R` mouse-stick glow ring, live face/menu buttons, analog `Trigger`/`Grip` bars, `F` trigger-touch rim, primary-hand glow, and wrist-rotation badge), paired with a jitter-free single-line top-left HUD bar.
-- **New-Eye-Frame-Driven Low-Latency Presentation (`ViewportFramePacer`)**:
-  - Defaults to `Vsync=false` (`Present(0, AllowTearing)`, up to `360 Hz` hard cap) driven by newly arrived SteamVR compositor eye frames—skipping redundant GPU presents when idle (with `60 Hz` interactive UI refresh, `0.25 s` keepalive, Standby `<= 120 Hz`, and occluded/minimized render skipping while preserving `60–144 Hz` VR input/SHM pumping).
-- **`WH_MOUSE_LL` Physical Mouse Isolation**:
-  - `Win32PhysicalMouseHook` (`WH_MOUSE_LL`) + `Win32RawInputBridge` (`RIDEV_INPUTSINK`) swallow physical hardware mouse events during VR capture while passing through software-injected mouse events (`LLMHF_INJECTED` / `LLMHF_LOWER_IL_INJECTED`) unclipped—eliminating `ClipCursor` conflicts with VR desktop overlays and enforcing a `500 ms` fail-open watchdog.
+  - **`R` 360° Mouse Thumbstick & `LeftCtrl` 3-Axis Wrist Rotation**: Hold `R` to map 2D mouse motion onto the active hand's unit-disk thumbstick; hold `LeftCtrl` for 3-axis wrist rotation (`Ctrl + MMB` resets, `Grip` release auto-returns).
+  - **34 Conflict-Free Bindings, Live Mini Controller Overlay (`F5`) & `WH_MOUSE_LL` Physical Mouse Isolation**: Full rebinding (`%APPDATA%\Monocle\bindings.json`), new-eye-frame-driven `AllowTearing` presentation (`ViewportFramePacer`), and software-injected mouse passthrough (`LLMHF_INJECTED`) for VR desktop overlays.
 - **Non-Destructive Host Protection & Isolated Sandbox (`VR_PATHREG_OVERRIDE`)**:
   - Native driver activation is gated on the `Local\MonocleHostRunning` kernel event (`VRInitError_Init_HmdNotFound` when Monocle is not running, leaving physical-headset SteamVR sessions unaffected).
   - Non-destructive `steamvr.vrsettings` tutorial suppression (`haveStartedTutorialForNativeChaperoneDriver` / `requestedDashboardTutorialForHands`) and fully isolated `--sandbox` mode (`VR_PATHREG_OVERRIDE` with temporary `openvrpaths.vrpath`, `steamvr.vrsettings`, and `chaperone_info.vrchap`).
@@ -157,15 +158,19 @@ await fixture.Client.CapturePngAsync(outputPath: "verify.png", includeBase64: fa
 ## CLI Reference
 
 ```bash
-# Windowed desktop simulator (default: VSync OFF, new-eye-frame-driven low latency)
-Monocle.exe [--sandbox] [--sandbox-dir <path>] [--vsync on|off] [--no-vsync] \
-            [--max-fps <0..2000>] [--hz <30..360>] \
-            [--width <px>] [--height <px>] [--render-width <px>] [--render-height <px>] \
+# Windowed graphical VR Test Bench (960x540, zero focus grab, 操控 + 负载 tabs)
+Monocle.exe --mode test [--display-width <640..7680>] [--display-height <480..4320>] [--hz <45..240>]
+
+# Windowed Experience simulator (default: VSync OFF, new-eye-frame-driven low latency)
+Monocle.exe [--mode experience] [--sandbox] [--sandbox-dir <path>] [--vsync on|off] [--no-vsync] \
+            [--max-fps <0..2000>] [--hz <45..240>] \
+            [--width <px>] [--height <px>] [--display-width <px>] [--display-height <px>] \
             [--hfov <60..130>] [--bindings <path>] [--rpc-pipe <name>] [--shm <name>] \
             [--driver-dir <path>] [--steamvr-path <path>]
 
 # Headless automation / CI host (no SDL3 window)
-Monocle.exe --headless --sandbox [--sandbox-dir <path>] [--rpc-pipe <name>] [--hz 144]
+Monocle.exe --headless --sandbox [--sandbox-dir <path>] [--rpc-pipe <name>] \
+            [--display-width 1920] [--display-height 1080] [--hz 144]
 
 # Offscreen UI verification export (windowless Direct2D PNG suite)
 Monocle.exe --verify-ui <output-dir>
@@ -192,6 +197,10 @@ Monocle.exe rpc scroll --notches 2 --hand right
 Monocle.exe rpc haptics --after 0
 Monocle.exe rpc wait-haptic --after 0 --min-amplitude 0.1 --timeout-ms 3000
 Monocle.exe rpc capture --out C:/temp/frame.png
+Monocle.exe rpc capture-burst --frames 30 --interval 1 --roi 0,0,640,360
+Monocle.exe rpc scene-input [--reset]
+Monocle.exe rpc set-perf --gpu-ms 6.5 --vram-mb 1024 --cpu-threads 2 --cpu-duty 0.5 --drop-every 10 --delay-ms 1.0
+Monocle.exe rpc perf-telemetry [--reset]
 Monocle.exe rpc record-start --path C:/temp/session.mtrace.jsonl
 Monocle.exe rpc record-stop
 Monocle.exe rpc replay --path C:/temp/session.mtrace.jsonl
@@ -208,7 +217,7 @@ Monocle exposes a newline-delimited **JSON-RPC 2.0** server (`monocle-rpc/0.1`) 
 | Method | Purpose |
 | --- | --- |
 | `monocle.ping` | Health check, protocol version (`monocle-rpc/0.1`), and monotonic timestamp |
-| `monocle.getState` | Full snapshot: mode, active hand, HMD/hand/tip 6DoF poses, Aim/Stick/Wrist flags, frame index, telemetry, and `vrPathregOverride` |
+| `monocle.getState` | Full snapshot: mode, `runMode`, active hand, `displayWidth`/`displayHeight`/`displayHz`, `perfProfileActive`, HMD/hand/tip 6DoF poses, Aim/Stick/Wrist flags, frame index, telemetry, and `vrPathregOverride` |
 | `monocle.step` | Advance simulation deterministically by `frames` × `dt` with optional keyboard/gamepad inputs |
 | `monocle.waitFrames` | Block until `count` compositor frames have been presented (or `timeoutMs` expires) |
 | `monocle.setMode` | Set interaction mode (`fps` / `pointer`) and optional `activeHand` |
@@ -222,9 +231,14 @@ Monocle exposes a newline-delimited **JSON-RPC 2.0** server (`monocle-rpc/0.1`) 
 | `monocle.scroll` | Inject thumbstick scroll notches or `ctrlHeld` focus-distance delta |
 | `monocle.getHaptics` / `monocle.waitHaptic` | Poll or await haptic vibration pulses emitted by VR applications |
 | `monocle.capturePng` | Capture the composited `16:9` D3D11 frame to a PNG file via WIC and/or base64 payload |
+| `monocle.captureBurst` | Capture N sequential BGRA8 frames and compute luma, black-frame count, inter-frame MAD spikes, and ROI perimeter alpha metrics |
+| `monocle.playTrajectory` | Deterministically interpolate and execute 6DoF/input/5-finger keyframe trajectories with optional synchronized `captureBurst` |
+| `monocle.getSceneInputState` | Read peak-hold downstream `VRApplication_Scene` action & 5-finger skeletal curl probe state (`reset: true` clears baseline) |
+| `monocle.setPerfProfile` | Configure generic real-time GPU load (`ms`), VRAM reservation (`MB`), CPU contention threads/duty, frame-drop interval, and extra frame delay (supports partial updates & `reset: true`) |
+| `monocle.getPerfTelemetry` | Return full frame-interval percentile (P50/P95/P99/Max), over-budget counts, GPU timing, drop/reprojection ratio, and host process resource telemetry (optional `reset: true`) |
 | `monocle.recordStart` / `monocle.recordStop` | Record deterministic RPC actions to a `.mtrace.jsonl` trace file |
 | `monocle.replay` | Deterministically replay a `.mtrace.jsonl` trace from file or inline JSONL |
-| `monocle.reset` / `monocle.shutdown` | Reset simulation state to standing defaults or gracefully shut down the host |
+| `monocle.reset` / `monocle.shutdown` | Reset simulation state and clear all active perf loads/VRAM/CPU threads, or gracefully shut down the host |
 
 ---
 

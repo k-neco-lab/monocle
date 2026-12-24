@@ -380,6 +380,30 @@ internal static class MonocleRpcCli
                 return ("monocle.getSceneInputState", p);
             }
 
+            case "set-perf":
+            case "set-perf-profile":
+            {
+                var p = new JsonObject();
+                if (parsed.GetFlag("reset")) p["reset"] = true;
+                if (parsed.TryGetFloat("gpu-ms") is float gpuMs) p["sceneGpuLoadMs"] = (double)gpuMs;
+                if (parsed.TryGetString("vram-mb") is not null) p["vramReservationMb"] = parsed.GetInt("vram-mb", -1, 0);
+                if (parsed.TryGetString("cpu-threads") is not null) p["cpuContentionThreads"] = parsed.GetInt("cpu-threads", -1, 0);
+                if (parsed.TryGetFloat("cpu-duty") is float cpuDuty) p["cpuContentionDuty"] = (double)cpuDuty;
+                if (parsed.TryGetString("drop-every") is not null) p["frameDropEveryN"] = parsed.GetInt("drop-every", -1, 0);
+                if (parsed.TryGetFloat("delay-ms") is float delayMs) p["extraFrameDelayMs"] = (double)delayMs;
+                return ("monocle.setPerfProfile", p);
+            }
+
+            case "perf-telemetry":
+            case "get-perf-telemetry":
+            {
+                var p = new JsonObject
+                {
+                    ["reset"] = parsed.GetFlag("reset"),
+                };
+                return ("monocle.getPerfTelemetry", p);
+            }
+
             case "record-start":
             {
                 var p = new JsonObject();

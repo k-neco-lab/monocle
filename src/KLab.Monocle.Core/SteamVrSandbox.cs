@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -21,6 +22,7 @@ public sealed class SteamVrSandbox : IDisposable
     public string DriverDirectory { get; }
     public string DriverPipeName { get; }
     public string DriverShmName { get; }
+    public DisplayConfig DisplayConfig { get; }
 
     private SteamVrSandbox(
         string rootDirectory,
@@ -31,6 +33,7 @@ public sealed class SteamVrSandbox : IDisposable
         string driverDirectory,
         string driverPipeName,
         string driverShmName,
+        DisplayConfig displayConfig,
         bool ownsRootDirectory)
     {
         RootDirectory = rootDirectory;
@@ -41,6 +44,7 @@ public sealed class SteamVrSandbox : IDisposable
         DriverDirectory = driverDirectory;
         DriverPipeName = driverPipeName;
         DriverShmName = driverShmName;
+        DisplayConfig = displayConfig;
         _ownsRootDirectory = ownsRootDirectory;
     }
 
@@ -125,7 +129,7 @@ public sealed class SteamVrSandbox : IDisposable
                 ["motionSmoothing"] = false,
                 ["supersampleManualOverride"] = true,
                 ["supersampleScale"] = 1.0,
-                ["maxRecommendedResolution"] = 4096,
+                ["maxRecommendedResolution"] = Math.Max(4096, Math.Max(cfg.RenderWidth, cfg.RenderHeight)),
             },
             ["gpuSpeed"] = new JsonObject
             {
@@ -176,7 +180,7 @@ public sealed class SteamVrSandbox : IDisposable
         File.WriteAllText(settingsFile, settingsJson.ToJsonString(serializerOptions));
         File.WriteAllText(Path.Combine(configDir, "chaperone_info.vrchap"), JsonSerializer.Serialize(chaperoneJson, serializerOptions));
 
-        return new SteamVrSandbox(root, configDir, logDir, vrPathFile, settingsFile, resolvedDriverDir, resolvedPipe, resolvedShm, ownsRootDirectory);
+        return new SteamVrSandbox(root, configDir, logDir, vrPathFile, settingsFile, resolvedDriverDir, resolvedPipe, resolvedShm, cfg, ownsRootDirectory);
     }
 
     public IReadOnlyDictionary<string, string> BuildEnvironmentVariables() =>
@@ -185,6 +189,10 @@ public sealed class SteamVrSandbox : IDisposable
             ["VR_PATHREG_OVERRIDE"] = OpenVrPathsFile,
             [DriverPipeProtocol.PipeEnvVar] = DriverPipeProtocol.ToFullWindowsPipePath(DriverPipeName),
             [ShmConstants.ShmEnvVar] = DriverShmName,
+            ["MONOCLE_DISPLAY_WIDTH"] = DisplayConfig.RenderWidth.ToString(CultureInfo.InvariantCulture),
+            ["MONOCLE_DISPLAY_HEIGHT"] = DisplayConfig.RenderHeight.ToString(CultureInfo.InvariantCulture),
+            ["MONOCLE_REFRESH_RATE"] = DisplayConfig.RefreshRateHz.ToString(CultureInfo.InvariantCulture),
+            ["MONOCLE_HFOV_DEG"] = DisplayConfig.HorizontalFovDegrees.ToString(CultureInfo.InvariantCulture),
         };
 
     public void Dispose()

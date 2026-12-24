@@ -68,7 +68,11 @@ public readonly record struct RpcStateSnapshot(
     bool IsMouseStickHeld = false,
     bool IsWristRotateHeld = false,
     bool ShowControllerOverlay = true,
-    MonocleRunMode RunMode = MonocleRunMode.Experience);
+    MonocleRunMode RunMode = MonocleRunMode.Experience,
+    int DisplayWidth = 1920,
+    int DisplayHeight = 1080,
+    float DisplayHz = 144f,
+    bool PerfProfileActive = false);
 
 public readonly record struct RpcWaitFramesResult(ulong StartFrame, ulong CurrentFrame, ulong WaitedFrames);
 public readonly record struct RpcStepResult(int Steps, ulong FrameIndex, RpcStateSnapshot State);
@@ -624,6 +628,57 @@ public sealed class MonocleTestClient : IAsyncDisposable, IDisposable
             RightDelta: ParseSceneHandDelta(right.GetProperty("delta")));
     }
 
+    public async Task<PerfSimulationProfile> SetPerfProfileAsync(
+        PerfSimulationProfile profile,
+        bool reset = false,
+        CancellationToken ct = default)
+    {
+        var p = new JsonObject
+        {
+            ["reset"] = reset,
+            ["sceneGpuLoadMs"] = profile.SceneGpuLoadMs,
+            ["vramReservationMb"] = profile.VramReservationMb,
+            ["cpuContentionThreads"] = profile.CpuContentionThreads,
+            ["cpuContentionDuty"] = profile.CpuContentionDuty,
+            ["frameDropEveryN"] = profile.FrameDropEveryN,
+            ["extraFrameDelayMs"] = profile.ExtraFrameDelayMs,
+        };
+        using JsonDocument doc = await CallRawAsync("monocle.setPerfProfile", p, ct).ConfigureAwait(false);
+        return ParsePerfProfile(doc.RootElement);
+    }
+
+    public async Task<PerfSimulationProfile> SetPerfProfileAsync(
+        double? sceneGpuLoadMs = null,
+        int? vramReservationMb = null,
+        int? cpuContentionThreads = null,
+        double? cpuContentionDuty = null,
+        int? frameDropEveryN = null,
+        double? extraFrameDelayMs = null,
+        bool reset = false,
+        CancellationToken ct = default)
+    {
+        var p = new JsonObject();
+        if (reset) p["reset"] = true;
+        if (sceneGpuLoadMs.HasValue) p["sceneGpuLoadMs"] = sceneGpuLoadMs.Value;
+        if (vramReservationMb.HasValue) p["vramReservationMb"] = vramReservationMb.Value;
+        if (cpuContentionThreads.HasValue) p["cpuContentionThreads"] = cpuContentionThreads.Value;
+        if (cpuContentionDuty.HasValue) p["cpuContentionDuty"] = cpuContentionDuty.Value;
+        if (frameDropEveryN.HasValue) p["frameDropEveryN"] = frameDropEveryN.Value;
+        if (extraFrameDelayMs.HasValue) p["extraFrameDelayMs"] = extraFrameDelayMs.Value;
+
+        using JsonDocument doc = await CallRawAsync("monocle.setPerfProfile", p, ct).ConfigureAwait(false);
+        return ParsePerfProfile(doc.RootElement);
+    }
+
+    public async Task<PerfTelemetrySnapshot> GetPerfTelemetryAsync(
+        bool reset = false,
+        CancellationToken ct = default)
+    {
+        var p = new JsonObject { ["reset"] = reset };
+        using JsonDocument doc = await CallRawAsync("monocle.getPerfTelemetry", p, ct).ConfigureAwait(false);
+        return ParsePerfTelemetry(doc.RootElement);
+    }
+
     public async Task<RpcRecordStartResult> RecordStartAsync(string? path = null, CancellationToken ct = default)
     {
         var p = new JsonObject();
@@ -765,7 +820,11 @@ public sealed class MonocleTestClient : IAsyncDisposable, IDisposable
         ShowControllerOverlay: !s.TryGetProperty("showControllerOverlay", out JsonElement ovElem) || ovElem.GetBoolean(),
         RunMode: s.TryGetProperty("runMode", out JsonElement rmElem) && rmElem.ValueKind == JsonValueKind.String
             ? ParseRunMode(rmElem.GetString()!)
-            : MonocleRunMode.Experience);
+            : MonocleRunMode.Experience,
+        DisplayWidth: s.TryGetProperty("displayWidth", out JsonElement dwElem) ? dwElem.GetInt32() : 1920,
+        DisplayHeight: s.TryGetProperty("displayHeight", out JsonElement dhElem) ? dhElem.GetInt32() : 1080,
+        DisplayHz: s.TryGetProperty("displayHz", out JsonElement dhzElem) ? dhzElem.GetSingle() : 144f,
+        PerfProfileActive: s.TryGetProperty("perfProfileActive", out JsonElement ppElem) && ppElem.GetBoolean());
 
     private static RpcPose ParsePose(JsonElement e) => new(
         Position: ParseVector3(e.GetProperty("position")),
@@ -954,6 +1013,38 @@ public sealed class MonocleTestClient : IAsyncDisposable, IDisposable
         }
         return obj;
     }
+
+    private static PerfSimulationProfile ParsePerfProfile(JsonElement e) => new(
+        SceneGpuLoadMs: e.GetProperty("sceneGpuLoadMs").GetDouble(),
+        VramReservationMb: e.GetProperty("vramReservationMb").GetInt32(),
+        CpuContentionThreads: e.GetProperty("cpuContentionThreads").GetInt32(),
+        CpuContentionDuty: e.GetProperty("cpuContentionDuty").GetDouble(),
+        FrameDropEveryN: e.GetProperty("frameDropEveryN").GetInt32(),
+        ExtraFrameDelayMs: e.GetProperty("extraFrameDelayMs").GetDouble());
+
+    private static PerfTelemetrySnapshot ParsePerfTelemetry(JsonElement e) => new(
+        SampleCount: e.GetProperty("sampleCount").GetInt32(),
+        WindowSeconds: e.GetProperty("windowSeconds").GetDouble(),
+        TargetHz: e.GetProperty("targetHz").GetDouble(),
+        EffectiveFps: e.GetProperty("effectiveFps").GetDouble(),
+        FrameIntervalAvgMs: e.GetProperty("frameIntervalAvgMs").GetDouble(),
+        FrameIntervalP50Ms: e.GetProperty("frameIntervalP50Ms").GetDouble(),
+        FrameIntervalP95Ms: e.GetProperty("frameIntervalP95Ms").GetDouble(),
+        FrameIntervalP99Ms: e.GetProperty("frameIntervalP99Ms").GetDouble(),
+        FrameIntervalMaxMs: e.GetProperty("frameIntervalMaxMs").GetDouble(),
+        OverBudgetFrameCount: e.GetProperty("overBudgetFrameCount").GetInt32(),
+        Over2xBudgetFrameCount: e.GetProperty("over2xBudgetFrameCount").GetInt32(),
+        SceneGpuAvgMs: e.GetProperty("sceneGpuAvgMs").GetDouble(),
+        SceneGpuP95Ms: e.GetProperty("sceneGpuP95Ms").GetDouble(),
+        SceneGpuMaxMs: e.GetProperty("sceneGpuMaxMs").GetDouble(),
+        DroppedFrameCount: e.GetProperty("droppedFrameCount").GetInt32(),
+        ReprojectionRatio: e.GetProperty("reprojectionRatio").GetDouble(),
+        ActiveProfile: ParsePerfProfile(e.GetProperty("activeProfile")),
+        DisplayWidth: e.GetProperty("displayWidth").GetInt32(),
+        DisplayHeight: e.GetProperty("displayHeight").GetInt32(),
+        HostPrivateBytes: e.GetProperty("hostPrivateBytes").GetInt64(),
+        HostWorkingSetBytes: e.GetProperty("hostWorkingSetBytes").GetInt64(),
+        HostHandleCount: e.GetProperty("hostHandleCount").GetInt32());
 
     private static HandSide ParseHand(string s) =>
         s.Equals("left", StringComparison.OrdinalIgnoreCase) ? HandSide.Left : HandSide.Right;

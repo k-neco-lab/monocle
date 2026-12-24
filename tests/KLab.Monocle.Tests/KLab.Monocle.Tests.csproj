@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\KLab.Monocle.App\MonocleCliOptions.cs" Link="MonocleCliOptions.cs" />
+    <Compile Include="..\..\src\KLab.Monocle.App\MonocleRpcCli.cs" Link="MonocleRpcCli.cs" />
     <Compile Include="..\..\src\KLab.Monocle.App\SteamVrCalloutDismisser.cs" Link="SteamVrCalloutDismisser.cs" />
   </ItemGroup>
 </Project>

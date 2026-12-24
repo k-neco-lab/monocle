@@ -135,7 +135,11 @@ public unsafe struct ShmHeader
     public uint Reserved0;
     public ulong DriverPid;
     public ulong HostPid;
-    public fixed byte Reserved[32];
+    public uint DesiredDisplayWidth;
+    public uint DesiredDisplayHeight;
+    public uint DesiredRefreshRateMilliHz;
+    public uint Reserved1;
+    public fixed byte Reserved[16];
 }
 
 [StructLayout(LayoutKind.Explicit, Size = ShmConstants.RegionSize)]
@@ -344,6 +348,23 @@ public sealed unsafe class MonocleSharedMemory : IDisposable
         }
 
         Volatile.Write(ref region->Header.HostPid, (ulong)Environment.ProcessId);
+    }
+
+    /// <summary>
+    /// Writes desired virtual HMD display dimensions and refresh rate into the SHM header
+    /// so the native driver picks them up consistently on activation.
+    /// </summary>
+    public void WriteDesiredDisplayConfig(DisplayConfig config)
+    {
+        ThrowIfDisposed();
+        MonocleShmRegion* region = RegionPtr;
+        uint width = (uint)Math.Clamp(config.RenderWidth, 640, 7680);
+        uint height = (uint)Math.Clamp(config.RenderHeight, 480, 4320);
+        uint milliHz = (uint)Math.Round(Math.Clamp(config.RefreshRateHz, 45f, 240f) * 1000.0);
+        Volatile.Write(ref region->Header.DesiredDisplayWidth, width);
+        Volatile.Write(ref region->Header.DesiredDisplayHeight, height);
+        Volatile.Write(ref region->Header.DesiredRefreshRateMilliHz, milliHz);
+        Thread.MemoryBarrier();
     }
 
     /// <summary>
