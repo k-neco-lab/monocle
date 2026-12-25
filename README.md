@@ -21,8 +21,8 @@ Designed with **Test Mode as a first-class citizen** (and interactive **Experien
 
 - **First-Class Graphical & Automated VR Test Bench (`--mode test`, `--headless`)**:
   - **Windowed Test Bench (`--mode test`, compact `960x540`, zero focus grab)**: Never steals OS mouse focus or installs `WH_MOUSE_LL` hooks. Docked right-hand panel provides two clean tabs:
-    - **`操控` (Controls)**: Unrestricted 6DoF hand X/Y/Z sliders, 3-axis wrist Yaw/Pitch/Roll sliders, `看表` / `归零` presets, analog Trigger/Grip sliders, and all 6 capacitive touch toggles (including `ThumbRest`).
-    - **`负载` (Performance Stress & Telemetry)**: Live sliders for synthetic D3D11 GPU load (`0–20 ms`), resident VRAM reservation (`0–4096 MB`), CPU contention threads/duty, deterministic frame-drop interval, extra frame delay, one-click reset, and real-time FPS / P95 frame time / drop ratio / GPU time readouts.
+    - **Controls**: Unrestricted 6DoF hand X/Y/Z sliders, 3-axis wrist Yaw/Pitch/Roll sliders, wrist-watch / reset presets, analog Trigger/Grip sliders, and all 6 capacitive touch toggles (including `ThumbRest`).
+    - **Performance Stress & Telemetry**: Live sliders for synthetic D3D11 GPU load (`0–20 ms`), resident VRAM reservation (`0–4096 MB`), CPU contention threads/duty, deterministic frame-drop interval, extra frame delay, one-click reset, and real-time FPS / P95 frame time / drop ratio / GPU time readouts.
   - **Configurable Virtual HMD Resolution & Refresh Rate**: Override default `1920x1080 @ 144 Hz` via `--display-width <640..7680>`, `--display-height <480..4320>`, and `--hz <45..240>` (propagated consistently through SHM header, `steamvr.vrsettings`, environment variables, and `driver_monocle.dll` `GetRecommendedRenderTargetSize` / `GetWindowBounds` / `Prop_DisplayFrequency_Float`).
   - **Generic VR Performance Simulation & Frame Timing Telemetry**:
     - Closed-loop `D3D11SyntheticGpuLoad` calibrated via `ID3D11Query` (`Timestamp` + `TimestampDisjoint`), 64 MiB chunk `D3D11VramReserver` with safe `E_OUTOFMEMORY` clamping, core-safe `CpuContentionWorker` (always reserves >= 1 core), deterministic `FrameDropScheduler`, and `PerfTelemetryAccumulator` (600-frame ring buffer reporting P50/P95/P99/Max frame intervals, over-budget/over-2x-budget frame counts, GPU timing, drop/reprojection ratio, and host process memory/handles). Zero overhead when inactive; 100% released on `monocle.reset` or exit.
@@ -158,7 +158,7 @@ await fixture.Client.CapturePngAsync(outputPath: "verify.png", includeBase64: fa
 ## CLI Reference
 
 ```bash
-# Windowed graphical VR Test Bench (960x540, zero focus grab, 操控 + 负载 tabs)
+# Windowed graphical VR Test Bench (960x540, zero focus grab, Controls + Stress tabs)
 Monocle.exe --mode test [--display-width <640..7680>] [--display-height <480..4320>] [--hz <45..240>]
 
 # Windowed Experience simulator (default: VSync OFF, new-eye-frame-driven low latency)

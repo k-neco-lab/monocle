@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **First-Class Graphical VR Test Bench (`--mode test`)**:
-  - Compact `960x540` non-focus-grabbing windowed Test Bench (`Monocle [Test Bench]`) with zero `WH_MOUSE_LL` or Raw Input mouse capture, docked right-hand panel with `操控` (6DoF hand X/Y/Z, 3-axis wrist Yaw/Pitch/Roll, `看表` / `归零` presets, analog Trigger/Grip, and all 6 capacitive touch switches including `ThumbRest`) and `负载` (real-time GPU/VRAM/CPU/frame-drop/delay controls and live FPS / P95 / drop-ratio / GPU-time readouts) tabs, plus runtime switching to Experience Mode.
+  - Compact `960x540` non-focus-grabbing windowed Test Bench (`Monocle [Test Bench]`) with zero `WH_MOUSE_LL` or Raw Input mouse capture, docked right-hand panel with **Controls** (6DoF hand X/Y/Z, 3-axis wrist Yaw/Pitch/Roll, wrist-watch / reset presets, analog Trigger/Grip, and all 6 capacitive touch switches including `ThumbRest`) and **Stress** (real-time GPU/VRAM/CPU/frame-drop/delay controls and live FPS / P95 / drop-ratio / GPU-time readouts) tabs, plus runtime switching to Experience Mode.
 - **Configurable Virtual HMD Display Modes**:
   - Override default `1920x1080 @ 144 Hz` via `--display-width <640..7680>`, `--display-height <480..4320>`, and `--hz <45..240>`, propagated consistently through `ShmHeader`, `steamvr.vrsettings`, environment variables, and `driver_monocle.dll` (`GetRecommendedRenderTargetSize`, `GetWindowBounds`, `Prop_DisplayFrequency_Float`).
 - **Generic VR Performance Simulation & Frame Timing Telemetry**:
