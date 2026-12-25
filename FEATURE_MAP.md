@@ -1,4 +1,4 @@
-# Monocle Feature Map (`0.12.0`)
+# Monocle Feature Map (`0.13.0`)
 
 > Positioning: **Developer-Focused PC Graphical Interactive & Automated VR Test Bench** (Test Mode first-class, with generic performance stress simulation & frame timing telemetry; interactive Experience Mode built in as a companion mode).
 

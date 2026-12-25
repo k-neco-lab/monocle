@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.13.0] - 2026-12-25
+
+### Added
+- **7 Generic Performance & Visual Diagnostic Primitives (`MNC-01` .. `MNC-07`)** across `KLab.Monocle.Core` and `KLab.Monocle.Testing` (100% application-agnostic, zero external dependencies, cross-platform testable with safe Windows-only D3D11/Win32 guards; see [docs/PERF_AND_DIAGNOSTIC_PRIMITIVES.md](docs/PERF_AND_DIAGNOSTIC_PRIMITIVES.md)):
+  - **MNC-01 `FrameBudgetProfiler`** (`KLab.Monocle.Core`): VR refresh-rate-budget-aware frame-time distribution (`P50`/`P95`/`P99`/`P99.9`/`Max`, slowest 1% & 0.1% means), budget-capped Mean / 1% Low / 0.1% Low FPS, and 1×/2× over-budget violation counters.
+  - **MNC-02 `GcFrameCorrelator`** (`KLab.Monocle.Testing`): Per-frame `GC.CollectionCount(0/1/2)` and `GC.GetTotalAllocatedBytes(precise: true)` correlation splitting frames into GC-hit vs. clean populations with `B/frame`, `MB/s`, and GC pause amplification.
+  - **MNC-03 `SummonSpikeProbe` & `TransitionWindowProbe`** (`KLab.Monocle.Testing`): Scenario-driven sync/async window probes separating cold/warm state-transition first-frame spikes from N-frame settling windows and measuring animation-window frame latency, GC allocations, and per-frame texture resubmits.
+  - **MNC-04 `DynamicCalibrationPattern` + `FullFrameAuditor`** (`KLab.Monocle.Testing`): High-refresh deterministic calibration canvas (4 corner markers, 4 borders, Screen ID anti-cross-bleed band, triple-synchronized 12-bit sequence barcodes, moving sweep slots, incremental dirty-rect updates) and stateful pixel-level auditor catching tearing, ghosting, cross-bleed, flicker-back, black flicker, flips, crops, and resize corruption across BGRA8/RGBA8 buffers or mapped GPU pointers.
+  - **MNC-05 `D3D11GpuTimestampProfiler`** (`KLab.Monocle.Testing`): Generic D3D11 GPU Timestamp Query (`Timestamp` + `TimestampDisjoint`) profiler with ring-buffered asynchronous query slots, automatic disjoint clock detection/retry, per-pass percentile aggregation, zero-dependency Windows COM vtable backend (`CreateForNativeD3D11`), and cross-platform `IGpuTimestampBackend`.
+  - **MNC-06 `ProcessHealthMonitor` + `SpatialMetricsAudit`** (`KLab.Monocle.Testing`): Cross-process working-set, private-memory, OS/GDI/USER handle (`GetGuiResources` on Windows), GC, active-resource, and configurable log-rule leak/monotonic soak-trend monitor paired with a 3D VR surface ergonomics, coplanar overlap, BGRA8 luminance/contrast, and 6DoF pose-drift auditor.
+  - **MNC-07 `IsolatedAbBenchRunner`** (`KLab.Monocle.Testing`): Same-machine Red/Green A/B isolated benchmark runner supporting dual build directories or temporary `git worktree` provisioning with guaranteed `try/finally` teardown, protected-path guardrails, Windows `quser` interactive-idle parsing, interleaved rounds, median delta computation, and JSON/Markdown report generation.
+- **Cross-Platform & Windows Verification Baseline**: Added dedicated xUnit suites (`FrameBudgetProfilerTests`, `GcFrameCorrelatorAndProbesTests`, `DynamicCalibrationAndGpuTimestampTests`, `ProcessHealthSpatialAndAbBenchTests`) verified cleanly across macOS and Windows x64.
+
+---
+
 ## [0.12.0] - 2026-12-24
 
 ### Added

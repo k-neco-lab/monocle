@@ -4,7 +4,7 @@
   <p><strong>Developer-Focused PC Graphical Interactive &amp; Automated VR Test Bench for SteamVR 2.x (Test Mode First-Class, Built-In Experience Mode)</strong></p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue.svg" alt="License: GPL-3.0" /></a>
-    <img src="https://img.shields.io/badge/version-0.12.0-38BDF8.svg" alt="Version: 0.12.0" />
+    <img src="https://img.shields.io/badge/version-0.13.0-38BDF8.svg" alt="Version: 0.13.0" />
     <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6.svg" alt="Platform: Windows x64" />
     <img src="https://img.shields.io/badge/runtime-.NET%2010%20%2B%20C%2B%2B17-512BD4.svg" alt="Runtime: .NET 10 + C++17" />
     <img src="https://img.shields.io/badge/SteamVR-2.x-1B2838.svg" alt="SteamVR 2.x" />
@@ -17,7 +17,7 @@ Designed with **Test Mode as a first-class citizen** (and interactive **Experien
 
 ---
 
-## Highlights (v0.12.0)
+## Highlights (v0.13.0)
 
 - **First-Class Graphical & Automated VR Test Bench (`--mode test`, `--headless`)**:
   - **Windowed Test Bench (`--mode test`, compact `960x540`, zero focus grab)**: Never steals OS mouse focus or installs `WH_MOUSE_LL` hooks. Docked right-hand panel provides two clean tabs:
